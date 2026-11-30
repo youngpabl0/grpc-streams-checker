@@ -5,7 +5,8 @@
   "intervalSeconds": 30,
   "firstFrameTimeoutMs": 5000,
   "minFrames": 3,
-  "protoIncludeDirs": ["protos"],
+
+  "_include_note": "Optional. \"protoIncludeDirs\": [\"protos\"] adds import roots for your protos; every entry must exist.",
 
   "_auth_note": "Optional. ${VARS} expand from the environment at call time.",
   "_auth_example": {
@@ -29,14 +30,13 @@
       "freshness": { "field": "ts", "maxAgeSeconds": 10 }
     },
     {
-      "name": "price_stream_other_dc",
+      "name": "eth_price_stream",
       "proto": "examples/price.proto",
       "package": "example.v1",
       "service": "PriceService",
       "method": "PriceStream",
       "request": { "symbol": "ETHUSD" },
-      "addr": "other-host:443",
-      "tls": true,
+      "_override_note": "Per-stream overrides: addr, tls, timeoutMs, minFrames, e.g. \"addr\": \"other-host:443\", \"tls\": true.",
       "timeoutMs": 10000,
       "expect": { "fields": ["price"], "match": { "symbol": "/^ETH/" } }
     }
