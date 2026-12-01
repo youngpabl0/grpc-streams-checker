@@ -5,7 +5,7 @@ demands real frames with valid payloads, and exports rich Prometheus metrics you
 
 [![CI](https://github.com/youngpabl0/grpc-streams-checker/actions/workflows/ci.yml/badge.svg)](https://github.com/youngpabl0/grpc-streams-checker/actions)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Node >= 18](https://img.shields.io/badge/node-%3E%3D18-brightgreen)](package.json)
+[![Node >= 22](https://img.shields.io/badge/node-%3E%3D22-brightgreen)](package.json)
 
 ## The problem
 
@@ -220,7 +220,11 @@ node examples/demo-server.js --reflection   # PriceService + reflection (v1 and 
 ```
 
 Environment overrides: `CONFIG`, `ADDR`, `DC`, `PORT` (default 4777), `TIMEOUT_MS`,
-`INTERVAL_SECONDS`, `MIN_FRAMES`, `LOG_LEVEL`, `LOG_PRETTY=true`.
+`INTERVAL_SECONDS`, `MIN_FRAMES`, `LOG_LEVEL`. Numbers must be positive (`MIN_FRAMES` and `PORT`
+whole numbers); a bad value stops the checker at startup with exit code 2 and names the setting.
+
+Logs are JSON lines. For readable logs locally, pipe them through
+[`pino-pretty`](https://github.com/pinojs/pino-pretty): `node src/index.js | npx pino-pretty`.
 
 For auth beyond a bearer token (minted JWTs, AWS SigV4, mTLS) extend the single seam in
 [`src/auth.js`](src/auth.js).
@@ -267,7 +271,7 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 | `grpc_stream_max_inter_frame_ms` | gauge | worst gap between frames within a check — sustained-flow health |
 | `grpc_stream_frames_last_check` | gauge | frames received in the last check |
 | `grpc_stream_frames_total` | counter | frames received, ever |
-| `grpc_stream_validation_fail_total{rule}` | counter | payload failures: `missing_field`/`mismatch`/`empty_frame`/`invalid_timestamp` |
+| `grpc_stream_validation_fail_total{rule}` | counter | payload failures: `missing_field`/`mismatch`/`invalid_timestamp` |
 | `grpc_stream_data_age_seconds` | gauge | largest age of the data in the frames of the last check (streams with a `freshness` rule) |
 | `grpc_stream_last_success_timestamp_seconds` | gauge | when this stream last fully passed |
 | `grpc_stream_last_run_timestamp_seconds` | gauge | when the checker last completed a run |
@@ -275,7 +279,7 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 ## Alerting
 
 Ready-made Prometheus rules ship in
-[`alerts/grpc-streams-checker.rules.yml`](alerts/grpc-streams-checker.rules.yml): nine alerts with
+[`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): nine alerts with
 severities, `for:` windows, and runbook-style descriptions, copy-paste compatible with plain
 Prometheus `rule_files:` and with a prometheus-operator `PrometheusRule`. Highlights:
 
@@ -311,7 +315,7 @@ Ready-made manifests in [`deploy/kubernetes/`](deploy/kubernetes/):
   and a Service exposing `/metrics`.
 - [`servicemonitor.yaml`](deploy/kubernetes/servicemonitor.yaml) — ServiceMonitor + PrometheusRule
   wrapper for prometheus-operator; the rule groups come from
-  [`alerts/grpc-streams-checker.rules.yml`](alerts/grpc-streams-checker.rules.yml).
+  [`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml).
 
 ```bash
 kubectl apply -f deploy/kubernetes/checker.yaml
@@ -327,7 +331,8 @@ it as `${GRPC_TOKEN}`, so no credentials ever live in the ConfigMap.
 A chart in [`deploy/helm/grpc-streams-checker/`](deploy/helm/grpc-streams-checker/) renders the same
 objects as the plain manifests: ConfigMaps for `streams.json` and the `.proto` files, a Deployment
 with probes, the same resources and hardened securityContext, a Service, and optionally a
-ServiceMonitor and a PrometheusRule carrying the rules from `alerts/`.
+ServiceMonitor and a PrometheusRule carrying the shipped rules from
+[`files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml).
 
 ```bash
 helm install streams-checker deploy/helm/grpc-streams-checker \

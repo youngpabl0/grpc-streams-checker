@@ -26,10 +26,11 @@ node src/index.js --once
   dependencies need a good reason.
 - Add or update tests for behavior changes (`test/` — unit for pure logic, the
   integration suite spins a real in-process gRPC server).
-- `npm test && npm run lint` must pass; CI runs both on Node 18/20/22.
+- `npm test && npm run lint` must pass; CI runs both on Node 22 and 24.
 - New metrics: follow the existing label set (`stream`, `method`, `addr`, `dc`) and
   document them in the README metrics table + consider an alert rule in
-  `alerts/grpc-streams-checker.rules.yml`.
+  `deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml` (the only copy;
+  the chart and the docker-compose demo both load it).
 - Keep the SPDX header (`Apache-2.0`) on new source files.
 
 ## Reporting bugs

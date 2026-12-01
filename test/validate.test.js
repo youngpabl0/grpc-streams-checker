@@ -13,14 +13,8 @@ test('passes a frame with no rules', () => {
   assert.equal(v.ok, true);
 });
 
-test('rejects an empty frame by default', () => {
+test('passes a message without fields (google.protobuf.Empty heartbeat)', () => {
   const v = validateFrame({}, {});
-  assert.equal(v.ok, false);
-  assert.equal(v.rule, 'empty_frame');
-});
-
-test('allows an empty frame when nonEmpty=false', () => {
-  const v = validateFrame({}, { nonEmpty: false });
   assert.equal(v.ok, true);
 });
 

@@ -91,7 +91,7 @@ services:
       - --storage.tsdb.retention.time=2d
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ../../alerts:/etc/prometheus/rules:ro
+      - ../helm/grpc-streams-checker/files:/etc/prometheus/rules:ro
       - prometheus-data:/prometheus
     ports:
       - "9090:9090"

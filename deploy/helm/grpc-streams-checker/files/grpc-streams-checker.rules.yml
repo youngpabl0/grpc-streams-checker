@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Ready-made Prometheus alerting rules for grpc-streams-checker.
+# This is the only copy: the Helm chart renders it into its PrometheusRule and
+# the docker-compose demo mounts it into Prometheus.
 #
 # Drop this file into your Prometheus `rule_files:` (or a PrometheusRule CRD if you
 # run prometheus-operator: the `groups:` block below is copy-paste compatible).
@@ -123,28 +125,35 @@ groups:
 
       # ------------------------------------------------------------------
       # The checker itself died: silence must never look like health.
+      # A dead or unscraped checker leaves no fresh samples, so the last
+      # value seen in the past hour is used; after an hour with no samples
+      # at all (or if the checker never reported) absent_over_time fires.
       # ------------------------------------------------------------------
       - alert: GrpcStreamsCheckerDead
-        expr: time() - max by (dc) (grpc_stream_last_run_timestamp_seconds) > 120
+        expr: >-
+          time() - max by (dc) (max_over_time(grpc_stream_last_run_timestamp_seconds[1h])) > 120
+          or absent_over_time(grpc_stream_last_run_timestamp_seconds[1h])
         labels:
           severity: critical
         annotations:
-          summary: 'grpc-streams-checker in {{ $labels.dc }} stopped running'
+          summary: 'grpc-streams-checker{{ with $labels.dc }} in {{ . }}{{ end }} stopped running'
           description: >-
-            The checker in {{ $labels.dc }} has not completed a run in 2 minutes.
-            Dead monitoring masquerades as healthy streams; treat as critical.
+            The checker{{ with $labels.dc }} in {{ . }}{{ end }} has not completed
+            a run in 2 minutes, or its metrics are gone (process dead or scrape
+            failing). Dead monitoring masquerades as healthy streams; treat as
+            critical.
 
       # ------------------------------------------------------------------
-      # A configured stream disappeared from metrics entirely
+      # A stream that reported 10 minutes ago is gone from metrics
       # (renamed, dropped from config, or scrape broken).
       # ------------------------------------------------------------------
       - alert: GrpcStreamSeriesAbsent
-        expr: grpc_stream_up unless (grpc_stream_up offset 10m)
+        expr: (grpc_stream_up offset 10m) unless grpc_stream_up
         labels:
           severity: info
         annotations:
-          summary: 'New/changed gRPC stream series: {{ $labels.stream }}'
+          summary: 'gRPC stream series disappeared: {{ $labels.stream }}'
           description: >-
-            Stream series changed in the last 10m ({{ $labels.stream }},
-            {{ $labels.dc }}); verify config renames did not silently drop an
-            old stream from monitoring.
+            Stream {{ $labels.stream }} ({{ $labels.dc }}) reported 10 minutes
+            ago and has no series now; verify that a config rename or removal
+            did not silently drop it from monitoring.

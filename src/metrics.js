@@ -80,7 +80,7 @@ const framesTotal = new client.Counter({
   registers: [register],
 });
 
-// Payload validation failures, by rule (missing_field|mismatch|empty_frame|invalid_timestamp).
+// Payload validation failures, by rule (missing_field|mismatch|invalid_timestamp).
 const validationFailTotal = new client.Counter({
   name: 'grpc_stream_validation_fail_total',
   help: 'Frames that failed payload validation, by rule.',

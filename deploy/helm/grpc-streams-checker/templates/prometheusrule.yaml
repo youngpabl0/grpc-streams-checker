@@ -1,8 +1,8 @@
 {{- if .Values.prometheusRule.enabled }}
 {{- /*
-files/grpc-streams-checker.rules.yml is a copy of alerts/ in the repo (a test
-keeps the two identical). It is inserted as is, so the alert texts keep their
-layout; additionalGroups are appended after the shipped groups.
+files/grpc-streams-checker.rules.yml is the only copy of the alert rules (the
+docker-compose demo mounts the same file). It is inserted as is, so the alert
+texts keep their layout; additionalGroups are appended after the shipped groups.
 */}}
 {{- $raw := .Files.Get "files/grpc-streams-checker.rules.yml" }}
 {{- $parsed := $raw | fromYaml }}

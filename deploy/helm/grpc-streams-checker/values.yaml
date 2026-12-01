@@ -133,7 +133,7 @@ serviceMonitor:
   # match your Prometheus's serviceMonitorSelector, e.g. release: kube-prometheus-stack
   labels: {}
 
-# prometheus-operator: load the shipped alert rules (alerts/ in the repo) as a
+# prometheus-operator: load the shipped alert rules (files/ in this chart) as a
 # PrometheusRule. additionalGroups are appended after the shipped groups.
 prometheusRule:
   enabled: false

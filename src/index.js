@@ -121,8 +121,7 @@ function main() {
     res.set('Content-Type', metrics.register.contentType);
     res.end(await metrics.register.metrics());
   });
-  const port = Number(process.env.PORT || 4777);
-  const httpServer = app.listen(port, () => logger.info({ port }, 'metrics server listening on /metrics'));
+  const httpServer = app.listen(cfg.port, () => logger.info({ port: cfg.port }, 'metrics server listening on /metrics'));
 
   const loop = () => runOnce(cfg).catch((err) => logger.error({ err: err.message }, 'run failed'));
   loop();

@@ -9,6 +9,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { loadConfig } = require('../src/config');
 
 const PROTO = path.join(__dirname, '..', 'examples', 'price.proto');
@@ -30,6 +31,7 @@ test('valid config loads with defaults applied', () => {
   assert.equal(cfg.minFrames, 1);
   assert.equal(cfg.tls, true);
   assert.equal(cfg.intervalSeconds, 30);
+  assert.equal(cfg.port, 4777);
 });
 
 test('env overrides win over file values', () => {
@@ -134,4 +136,71 @@ test('malformed freshness rules -> each problem named', () => {
     () => loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, freshness: 10 }] }), {}),
     /"freshness" must be an object/,
   );
+});
+
+test('non-numeric, zero and negative numbers from env -> rejected with the value', () => {
+  const file = tmpConfig({ addr: 'x:1', streams: [validStream] });
+  assert.throws(() => loadConfig(file, { INTERVAL_SECONDS: 'abc' }),
+    /"intervalSeconds" \(or env INTERVAL_SECONDS\) must be a positive number, got "abc"/);
+  assert.throws(() => loadConfig(file, { TIMEOUT_MS: '0' }), /"firstFrameTimeoutMs" .* must be a positive number/);
+  assert.throws(() => loadConfig(file, { MIN_FRAMES: '-1' }), /"minFrames" .* must be a positive number/);
+  assert.throws(() => loadConfig(file, { MIN_FRAMES: '2.5' }), /"minFrames" .* must be a positive integer/);
+  assert.throws(() => loadConfig(file, { PORT: 'http' }), /PORT must be a positive number, got "http"/);
+  assert.throws(() => loadConfig(file, { PORT: '70000' }), /PORT must be at most 65535/);
+});
+
+test('numbers from the file are validated too, timers included', () => {
+  assert.throws(
+    () => loadConfig(tmpConfig({ addr: 'x:1', intervalSeconds: 'often', streams: [validStream] }), {}),
+    /"intervalSeconds" .* must be a positive number, got "often"/,
+  );
+  assert.throws(
+    () => loadConfig(tmpConfig({ addr: 'x:1', intervalSeconds: 1e7, streams: [validStream] }), {}),
+    /"intervalSeconds" .* must be at most/,
+  );
+  const bad = { ...validStream, timeoutMs: 'slow', minFrames: 0.5 };
+  assert.throws(
+    () => loadConfig(tmpConfig({ addr: 'x:1', streams: [bad] }), {}),
+    (err) => /stream "s1": "timeoutMs" must be a positive number, got "slow"/.test(err.message)
+      && /stream "s1": "minFrames" must be a positive integer/.test(err.message),
+  );
+});
+
+test('numeric strings are accepted and converted', () => {
+  const cfg = loadConfig(tmpConfig({ addr: 'x:1', streams: [validStream] }),
+    { INTERVAL_SECONDS: '15', TIMEOUT_MS: '2500', PORT: '9000' });
+  assert.equal(cfg.intervalSeconds, 15);
+  assert.equal(cfg.firstFrameTimeoutMs, 2500);
+  assert.equal(cfg.port, 9000);
+});
+
+test('streams that is not an array -> config error, not a TypeError', () => {
+  for (const streams of [{}, 'price_stream', 5]) {
+    assert.throws(
+      () => loadConfig(tmpConfig({ addr: 'x:1', streams }), {}),
+      /invalid config[\s\S]*"streams" must be an array/,
+    );
+  }
+  assert.throws(
+    () => loadConfig(tmpConfig({ addr: 'x:1', streams: [null] }), {}),
+    /streams\[0\]: must be an object/,
+  );
+  assert.throws(
+    () => loadConfig(tmpConfig({ addr: 'x:1', protoIncludeDirs: 'protos', streams: [validStream] }), {}),
+    /"protoIncludeDirs" must be an array/,
+  );
+  assert.throws(() => loadConfig(tmpConfig('[]'), {}), /config must be a JSON object/);
+});
+
+test('INTERVAL_SECONDS=abc stops the daemon with exit code 2 and the reason', () => {
+  const root = path.join(__dirname, '..');
+  const run = spawnSync(process.execPath, ['src/index.js'], {
+    cwd: root,
+    env: { ...process.env, CONFIG: 'streams.example.json', INTERVAL_SECONDS: 'abc' },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  assert.equal(run.status, 2);
+  const { msg } = JSON.parse(run.stdout.trim().split('\n').pop());
+  assert.match(msg, /"intervalSeconds" \(or env INTERVAL_SECONDS\) must be a positive number, got "abc"/);
 });

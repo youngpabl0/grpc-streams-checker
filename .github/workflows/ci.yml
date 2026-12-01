@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node: ['18', '20', '22']
+        node: ['22', '24']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,6 +22,8 @@ jobs:
 
   helm:
     runs-on: ubuntu-latest
+    env:
+      PROMTOOL: docker run --rm -v ${{ github.workspace }}:/w -w /w --entrypoint promtool prom/prometheus:v3.7.3
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
@@ -30,3 +32,10 @@ jobs:
           helm template ci deploy/helm/grpc-streams-checker
           --set serviceMonitor.enabled=true,prometheusRule.enabled=true
           > /dev/null
+      - name: promtool check the rendered PrometheusRule
+        run: |
+          helm template ci deploy/helm/grpc-streams-checker --set prometheusRule.enabled=true \
+            --show-only templates/prometheusrule.yaml | yq '.spec' > rendered.rules.yml
+          $PROMTOOL check rules rendered.rules.yml
+      - name: promtool unit tests of the alert rules
+        run: $PROMTOOL test rules test/grpc-streams-checker.rules.test.yml

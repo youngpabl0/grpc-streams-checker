@@ -11,6 +11,24 @@ const { UNITS } = require('./freshness');
 // `proto` is required unless the stream resolves its schema through server reflection.
 const REQUIRED_STREAM_FIELDS = ['name', 'package', 'service', 'method'];
 
+// Node runs a timer with a longer delay after 1 ms, so larger values are rejected too.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+// Numeric settings: [config key, env override, default, must be an integer, upper bound].
+const NUMBERS = [
+  ['firstFrameTimeoutMs', 'TIMEOUT_MS', 5000, false, MAX_TIMER_MS],
+  ['intervalSeconds', 'INTERVAL_SECONDS', 30, false, MAX_TIMER_MS / 1000],
+  ['minFrames', 'MIN_FRAMES', 1, true, Infinity],
+];
+
+/** Why `value` is not a usable positive number, or null if it is. */
+function numberProblem(value, integer, max) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 'must be a positive number';
+  if (integer && !Number.isInteger(value)) return 'must be a positive integer';
+  if (value > max) return `must be at most ${max}`;
+  return null;
+}
+
 /**
  * Load and validate the checker config. Fails fast with a precise message —
  * a typo in the config should kill startup, not surface as a cryptic
@@ -32,25 +50,51 @@ function loadConfig(configPath, env = process.env) {
   } catch (err) {
     throw new Error(`config is not valid JSON: ${resolved} — ${err.message}`);
   }
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
+    throw new Error(`config must be a JSON object: ${resolved}`);
+  }
 
   cfg.addr = env.ADDR || cfg.addr;
   cfg.dc = env.DC || cfg.dc || 'default';
   cfg.tls = cfg.tls !== false;
-  cfg.firstFrameTimeoutMs = Number(env.TIMEOUT_MS || cfg.firstFrameTimeoutMs || 5000);
-  cfg.intervalSeconds = Number(env.INTERVAL_SECONDS || cfg.intervalSeconds || 30);
-  cfg.minFrames = Number(env.MIN_FRAMES || cfg.minFrames || 1);
   cfg.protoIncludeDirs = cfg.protoIncludeDirs || [];
   cfg.streams = cfg.streams || [];
 
   const problems = [];
 
-  if (!Array.isArray(cfg.streams) || cfg.streams.length === 0) {
-    problems.push('config has no streams — nothing to check');
+  for (const [key, envName, fallback, integer, max] of NUMBERS) {
+    const raw = env[envName] || cfg[key] || fallback;
+    cfg[key] = Number(raw);
+    const problem = numberProblem(cfg[key], integer, max);
+    if (problem) problems.push(`"${key}" (or env ${envName}) ${problem}, got ${JSON.stringify(raw)}`);
+  }
+  const rawPort = env.PORT || 4777;
+  cfg.port = Number(rawPort);
+  const portProblem = numberProblem(cfg.port, true, 65535);
+  if (portProblem) problems.push(`PORT ${portProblem}, got ${JSON.stringify(rawPort)}`);
+
+  if (!Array.isArray(cfg.protoIncludeDirs)) {
+    problems.push('"protoIncludeDirs" must be an array of directories');
+    cfg.protoIncludeDirs = [];
+  }
+  if (!Array.isArray(cfg.streams)) {
+    problems.push('"streams" must be an array of stream definitions');
+    cfg.streams = [];
+  } else if (cfg.streams.length === 0) {
+    problems.push('config has no streams: nothing to check');
   }
 
   const seen = new Set();
   cfg.streams.forEach((s, i) => {
+    if (!s || typeof s !== 'object' || Array.isArray(s)) {
+      problems.push(`streams[${i}]: must be an object`);
+      return;
+    }
     const tag = s.name ? `stream "${s.name}"` : `streams[${i}]`;
+    for (const [key, integer, max] of [['timeoutMs', false, MAX_TIMER_MS], ['minFrames', true, Infinity]]) {
+      const problem = s[key] === undefined ? null : numberProblem(s[key], integer, max);
+      if (problem) problems.push(`${tag}: "${key}" ${problem}, got ${JSON.stringify(s[key])}`);
+    }
     for (const field of REQUIRED_STREAM_FIELDS) {
       if (!s[field]) problems.push(`${tag}: missing required field "${field}"`);
     }

@@ -1,0 +1,88 @@
+# Copyright 2026 Daniil Romashov
+# SPDX-License-Identifier: Apache-2.0
+#
+# Unit tests for the shipped alert rules:
+#   promtool test rules test/grpc-streams-checker.rules.test.yml
+
+rule_files:
+  - ../deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Stream "gone" stops reporting at 10m; "kept" reports all along; "added"
+  # appears at 5m. Only the stream that disappeared may fire.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_up{stream="gone", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '1x10'
+      - series: 'grpc_stream_up{stream="kept", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '1x30'
+      - series: 'grpc_stream_up{stream="added", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '_x5 1x25'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: GrpcStreamSeriesAbsent
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: GrpcStreamSeriesAbsent
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamSeriesAbsent
+              severity: info
+              stream: gone
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream series disappeared: gone'
+              description: >-
+                Stream gone (dev) reported 10 minutes ago and has no series
+                now; verify that a config rename or removal did not silently
+                drop it from monitoring.
+
+  # The checker in "dev" completes a run every 30s until 5m, then dies and
+  # its series vanishes; the checker in "prod" keeps running.
+  - interval: 30s
+    input_series:
+      - series: 'grpc_stream_last_run_timestamp_seconds{addr="x:1", dc="dev"}'
+        values: '0+30x10'
+      - series: 'grpc_stream_last_run_timestamp_seconds{addr="x:1", dc="prod"}'
+        values: '0+30x200'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GrpcStreamsCheckerDead
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: GrpcStreamsCheckerDead
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamsCheckerDead
+              severity: critical
+              dc: dev
+            exp_annotations:
+              summary: 'grpc-streams-checker in dev stopped running'
+              description: >-
+                The checker in dev has not completed a run in 2 minutes, or its
+                metrics are gone (process dead or scrape failing). Dead
+                monitoring masquerades as healthy streams; treat as critical.
+
+  # No checker reports at all (never deployed, or every one dead for over an
+  # hour): the alert still fires, without a dc label.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_last_run_timestamp_seconds{addr="x:1", dc="dev"}'
+        values: '0+60x5'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: GrpcStreamsCheckerDead
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamsCheckerDead
+              severity: critical
+            exp_annotations:
+              summary: 'grpc-streams-checker stopped running'
+              description: >-
+                The checker has not completed a run in 2 minutes, or its
+                metrics are gone (process dead or scrape failing). Dead
+                monitoring masquerades as healthy streams; treat as critical.

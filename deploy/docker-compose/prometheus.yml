@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Prometheus config for the demo stack: scrape the checker and load the
-# repository's ready-made alert rules from alerts/.
+# repository's ready-made alert rules (mounted from
+# deploy/helm/grpc-streams-checker/files/).
 
 global:
   scrape_interval: 5s

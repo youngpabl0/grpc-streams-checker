@@ -29,7 +29,7 @@
     "url": "https://github.com/youngpabl0/grpc-streams-checker"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "dependencies": {
     "@grpc/grpc-js": "^1.10.0",
@@ -41,7 +41,6 @@
   "devDependencies": {
     "@grpc/reflection": "^1.0.4",
     "eslint": "^8.57.0",
-    "pino-pretty": "^11.0.0",
     "protobufjs": "^7.6.6"
   }
 }

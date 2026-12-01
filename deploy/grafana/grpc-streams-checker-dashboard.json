@@ -367,7 +367,7 @@
       "id": 5,
       "type": "stat",
       "title": "Firing alerts",
-      "description": "Alerts from alerts/grpc-streams-checker.rules.yml that are firing now.",
+      "description": "Alerts from the bundled grpc-streams-checker.rules.yml that are firing now.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -869,7 +869,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Validation failures by rule",
-      "description": "Frames that failed payload validation, by stream and rule (missing_field, mismatch, empty_frame), per minute.",
+      "description": "Frames that failed payload validation, by stream and rule (missing_field, mismatch, invalid_timestamp), per minute.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1311,7 +1311,7 @@
       "id": 17,
       "type": "table",
       "title": "Firing alerts",
-      "description": "Alerts from alerts/grpc-streams-checker.rules.yml currently firing in Prometheus.",
+      "description": "Alerts from the bundled grpc-streams-checker.rules.yml currently firing in Prometheus.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

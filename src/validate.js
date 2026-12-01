@@ -12,7 +12,6 @@
  *                    (e.g. ["price", "meta.ts"]).
  *   expect.match   — object of dotted path -> expected value. String values
  *                    starting and ending with "/" are treated as regexes.
- *   expect.nonEmpty — if true (default), an entirely empty frame fails.
  *
  * @param {object} frame decoded protobuf message (plain object)
  * @param {object} [expect] validation rules from the stream config
@@ -20,12 +19,6 @@
  */
 function validateFrame(frame, expect) {
   const rules = expect || {};
-
-  if (rules.nonEmpty !== false) {
-    if (!frame || Object.keys(frame).length === 0) {
-      return { ok: false, rule: 'empty_frame', detail: 'frame decoded to an empty object' };
-    }
-  }
 
   for (const path of rules.fields || []) {
     const value = dig(frame, path);
