@@ -145,8 +145,8 @@ function runStream(ServiceCtor, streamDef, ctx) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try { if (call) call.cancel(); } catch (_) { /* ignore */ }
-      try { clientInstance.close(); } catch (_) { /* ignore */ }
+      try { if (call) call.cancel(); } catch { /* ignore */ }
+      try { clientInstance.close(); } catch { /* ignore */ }
       resolvePromise(out);
     };
 

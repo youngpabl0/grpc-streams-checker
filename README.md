@@ -395,9 +395,8 @@ This tool is a thin, opinionated layer over excellent open-source work:
 - [`@grpc/grpc-js`](https://github.com/grpc/grpc-node) — the pure-JS gRPC client that carries every check.
 - [`@grpc/proto-loader`](https://github.com/grpc/grpc-node/tree/master/packages/proto-loader) — runtime
   `.proto` loading (via [`protobufjs`](https://github.com/protobufjs/protobuf.js)); the reason there is no codegen step.
-- [`prom-client`](https://github.com/siimon/prom-client) — Prometheus metrics for Node.
+- [`@prometheus-io/client`](https://github.com/prometheus/client_js): Prometheus metrics for Node.
 - [`pino`](https://github.com/pinojs/pino) — fast structured JSON logging.
-- [`express`](https://github.com/expressjs/express) — serves `/metrics` and `/healthz`.
 
 ## License
 

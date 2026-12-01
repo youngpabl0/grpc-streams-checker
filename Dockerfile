@@ -1,6 +1,6 @@
 # Copyright 2026 Daniil Romashov
 # SPDX-License-Identifier: Apache-2.0
-FROM node:24-alpine
+FROM node:26-alpine
 
 WORKDIR /app
 

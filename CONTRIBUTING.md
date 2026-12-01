@@ -26,7 +26,7 @@ node src/index.js --once
   dependencies need a good reason.
 - Add or update tests for behavior changes (`test/` — unit for pure logic, the
   integration suite spins a real in-process gRPC server).
-- `npm test && npm run lint` must pass; CI runs both on Node 22 and 24.
+- `npm test && npm run lint` must pass; CI runs both on Node 22, 24 and 26.
 - New metrics: follow the existing label set (`stream`, `method`, `addr`, `dc`) and
   document them in the README metrics table + consider an alert rule in
   `deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml` (the only copy;

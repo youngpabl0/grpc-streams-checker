@@ -83,7 +83,7 @@ services:
       - demo-silent
 
   prometheus:
-    image: prom/prometheus:v3.7.3
+    image: prom/prometheus:v3.16.0
     restart: unless-stopped
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -99,7 +99,7 @@ services:
       - checker
 
   grafana:
-    image: grafana/grafana:12.2.1
+    image: grafana/grafana:13.3.2
     restart: unless-stopped
     environment:
       GF_SECURITY_ADMIN_USER: admin

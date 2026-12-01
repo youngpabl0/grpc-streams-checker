@@ -90,3 +90,40 @@ test('README quick start: --once with streams.example.json exits 0 against the d
     demo.kill();
   }
 });
+
+test('daemon serves /healthz and /metrics, 404 elsewhere, and exits on SIGTERM', async () => {
+  const port = await freePort();
+  const child = spawn(process.execPath, ['src/index.js'], {
+    cwd: ROOT,
+    // Nothing listens on port 1: checks fail, the HTTP server must still serve.
+    env: { ...process.env, CONFIG: EXAMPLE, ADDR: '127.0.0.1:1', PORT: String(port) },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exited = new Promise((resolve) => child.on('exit', resolve));
+  try {
+    await new Promise((resolve, reject) => {
+      let out = '';
+      const timer = setTimeout(() => reject(new Error(`daemon did not listen: ${out}`)), 10000);
+      child.stdout.on('data', (c) => {
+        out += c;
+        if (out.includes('metrics server listening')) { clearTimeout(timer); resolve(); }
+      });
+    });
+    const base = `http://127.0.0.1:${port}`;
+
+    const health = await fetch(`${base}/healthz`);
+    assert.equal(health.status, 200);
+    assert.equal(await health.text(), 'ok');
+
+    const m = await fetch(`${base}/metrics?x=1`);
+    assert.equal(m.status, 200);
+    assert.match(m.headers.get('content-type'), /^text\/plain; version=0\.0\.4/);
+    assert.match(await m.text(), /^# HELP grpc_stream_up /m);
+
+    assert.equal((await fetch(`${base}/nope`)).status, 404);
+    assert.equal((await fetch(`${base}/metrics`, { method: 'POST' })).status, 404);
+  } finally {
+    child.kill('SIGTERM');
+  }
+  assert.equal(await exited, 0);
+});

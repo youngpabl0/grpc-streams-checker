@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const express = require('express');
+const http = require('node:http');
 
 const logger = require('./logger');
 const metrics = require('./metrics');
@@ -115,13 +115,27 @@ function main() {
     return;
   }
 
-  const app = express();
-  app.get('/healthz', (_req, res) => res.status(200).send('ok'));
-  app.get('/metrics', async (_req, res) => {
-    res.set('Content-Type', metrics.register.contentType);
-    res.end(await metrics.register.metrics());
+  const httpServer = http.createServer(async (req, res) => {
+    const route = req.method === 'GET' || req.method === 'HEAD' ? req.url.split('?')[0] : '';
+    if (route === '/healthz') {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.end('ok');
+    } else if (route === '/metrics') {
+      try {
+        const body = await metrics.register.metrics();
+        res.setHeader('Content-Type', metrics.register.contentType);
+        res.end(body);
+      } catch (err) {
+        logger.error({ err: err.message }, 'metrics collection failed');
+        res.statusCode = 500;
+        res.end();
+      }
+    } else {
+      res.statusCode = 404;
+      res.end('Not Found');
+    }
   });
-  const httpServer = app.listen(cfg.port, () => logger.info({ port: cfg.port }, 'metrics server listening on /metrics'));
+  httpServer.listen(cfg.port, () => logger.info({ port: cfg.port }, 'metrics server listening on /metrics'));
 
   const loop = () => runOnce(cfg).catch((err) => logger.error({ err: err.message }, 'run failed'));
   loop();

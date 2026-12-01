@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const client = require('prom-client');
+const client = require('@prometheus-io/client');
 
 const register = new client.Registry();
 client.collectDefaultMetrics({ register });

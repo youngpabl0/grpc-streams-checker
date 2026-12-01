@@ -32,15 +32,15 @@
     "node": ">=22"
   },
   "dependencies": {
-    "@grpc/grpc-js": "^1.10.0",
-    "@grpc/proto-loader": "^0.7.10",
-    "express": "^4.19.2",
-    "pino": "^9.0.0",
-    "prom-client": "^15.1.0"
+    "@grpc/grpc-js": "^1.14.7",
+    "@grpc/proto-loader": "^0.8.1",
+    "@prometheus-io/client": "^0.16.1",
+    "pino": "^10.4.0"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@grpc/reflection": "^1.0.4",
-    "eslint": "^8.57.0",
-    "protobufjs": "^7.6.6"
+    "eslint": "^10.16.0",
+    "protobufjs": "^8.8.1"
   }
 }

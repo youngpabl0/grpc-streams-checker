@@ -48,7 +48,7 @@ function loadConfig(configPath, env = process.env) {
   try {
     cfg = JSON.parse(fs.readFileSync(resolved, 'utf8'));
   } catch (err) {
-    throw new Error(`config is not valid JSON: ${resolved} — ${err.message}`);
+    throw new Error(`config is not valid JSON: ${resolved}: ${err.message}`, { cause: err });
   }
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
     throw new Error(`config must be a JSON object: ${resolved}`);

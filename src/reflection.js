@@ -137,8 +137,8 @@ function collectFiles(version, target, creds, symbol, metadata, deadline) {
     const finish = (err, value) => {
       if (done) return;
       done = true;
-      try { call.end(); } catch (_) { /* ignore */ }
-      try { call.cancel(); } catch (_) { /* ignore */ }
+      try { call.end(); } catch { /* ignore */ }
+      try { call.cancel(); } catch { /* ignore */ }
       client.close();
       if (err) reject(err); else resolve(value);
     };
