@@ -1,6 +1,6 @@
 # grpc-streams-checker
 
-Synthetic monitoring for gRPC **server-side streams** — opens every stream like a real client,
+Synthetic monitoring for gRPC **server-side streams**: opens every stream like a real client,
 demands real frames with valid payloads, and exports rich Prometheus metrics you can page on.
 
 [![CI](https://github.com/youngpabl0/grpc-streams-checker/actions/workflows/ci.yml/badge.svg)](https://github.com/youngpabl0/grpc-streams-checker/actions)
@@ -11,7 +11,7 @@ demands real frames with valid payloads, and exports rich Prometheus metrics you
 
 Uptime checks are solved for request/response APIs: hit the endpoint, read the status code, done.
 Server-side streaming RPCs break that model. A stream is a channel the server holds open and pushes
-messages into over time — so **the socket can be up, the handshake can succeed, the health endpoint
+messages into over time. So **the socket can be up, the handshake can succeed, the health endpoint
 can be green, and yet no data is flowing.**
 
 It gets worse in real production topologies, where a stream crosses several hops before a browser or
@@ -25,7 +25,7 @@ Every hop is a place where the stream can silently die while everything still lo
 
 - an **idle-timeout on the LB or proxy** quietly kills long-lived connections;
 - **Envoy / grpc-web translation** can buffer or drop frames while the TCP session stays up;
-- the backend keeps the stream open but its **upstream feed went quiet** — it has nothing to push;
+- the backend keeps the stream open but its **upstream feed went quiet**, so it has nothing to push;
 - the stream produces frames, but they're **garbage** (empty payloads, missing fields) after a bad deploy.
 
 None of these are visible to an HTTP 200 probe or a gRPC health check. The only probe that answers
@@ -36,12 +36,12 @@ frames, and checks what's inside them.** That's exactly what this checker is.
 
 For every stream in your config, on every run, the checker:
 
-1. **loads the `.proto` at runtime** (no codegen, no stale stubs — add a stream by pointing at a file);
+1. **loads the `.proto` at runtime** (no codegen, no stale stubs: add a stream by pointing at a file);
    or, with `"reflection": true`, **fetches the schema from the server** through gRPC server reflection;
 2. **opens the server-side streaming RPC** as a real client (TLS or plaintext, optional auth metadata);
 3. **collects `minFrames` frames** (default 1; set 3–5 to verify *sustained* flow, not just a first burp)
    within the time budget, measuring time-to-first-frame and the largest inter-frame gap;
-4. **validates every frame's payload** against your rules — required fields, exact matches, regexes;
+4. **validates every frame's payload** against your rules: required fields, exact matches, regexes;
    with a `freshness` rule it also checks that the timestamp inside each frame is recent;
 5. **cancels the stream** and writes the outcome to Prometheus metrics.
 
@@ -64,10 +64,10 @@ metrics; the dashboard ships in
 git clone https://github.com/youngpabl0/grpc-streams-checker.git
 cd grpc-streams-checker && npm ci
 
-# terminal 1 — demo gRPC server with a PriceStream
+# terminal 1: demo gRPC server with a PriceStream
 node examples/demo-server.js
 
-# terminal 2 — run the checker against it
+# terminal 2: run the checker against it
 cp streams.example.json streams.json
 node src/index.js --once
 #  → {"stream":"price_stream","result":"ok","frames":3,"firstFrameMs":223,...}
@@ -83,7 +83,7 @@ node examples/demo-server.js --stale     # same cached tick forever → result: 
 node examples/demo-server.js --error=UNAVAILABLE # stream fails with a status → result: error
 ```
 
-`--once` exits non-zero if any stream failed — usable directly as a CI gate or cron probe.
+`--once` exits non-zero if any stream failed, so it works directly as a CI gate or cron probe.
 
 ## Demo stack (one command)
 
@@ -231,19 +231,17 @@ For auth beyond a bearer token (minted JWTs, AWS SigV4, mTLS) extend the single 
 
 ## Supplying your `.proto` files
 
-The checker consumes plain `.proto` **source files at runtime**: you never compile stubs. Four
+The checker consumes plain `.proto` **source files at runtime**: you never compile stubs. Three
 common ways to get them next to the checker:
 
-1. **Copy them in** — drop the files into `protos/` in your deployment and reference
+1. **Copy them in**: drop the files into `protos/` in your deployment and reference
    `"proto": "protos/your_service.proto"`. If your protos `import` shared definitions, list the
    roots in `"protoIncludeDirs"` so imports resolve.
-2. **Git submodule / subtree** — if your org keeps a proto monorepo (the usual case), pin it:
+2. **Git submodule / subtree**: if your org keeps a proto monorepo (the usual case), pin it:
    `git submodule add <proto-repo-url> protos`. The checker then always tests against the exact
-   contract version you pinned — bump the submodule to test a new contract.
-3. **Bake into the image** — in your own Dockerfile layer, `COPY protos/ /app/protos/`, or at
+   contract version you pinned; bump the submodule to test a new contract.
+3. **Bake into the image**: in your own Dockerfile layer, `COPY protos/ /app/protos/`, or at
    runtime mount them: `-v $PWD/protos:/app/protos:ro`.
-4. **Skip the files**: if the server runs gRPC server reflection, set `"reflection": true` on the
-   stream and leave `proto` out (see [Server reflection](#server-reflection-no-proto-files)).
 
 Google well-known types (`google/protobuf/*.proto`) ship with `protobufjs` and resolve
 automatically; you only need `protoIncludeDirs` for *your* shared imports.
@@ -251,9 +249,9 @@ automatically; you only need `protoIncludeDirs` for *your* shared imports.
 ## Metrics
 
 Served at `:4777/metrics` (`/healthz` for liveness). Labels on every per-stream metric:
-`stream`, `method` (the RPC method — powers per-method dashboards), `addr`, `dc`.
+`stream`, `method` (the RPC method, which powers per-method dashboards), `addr`, `dc`.
 
-Success rate by method — the query behind the dashboard panels above:
+Success rate by method, the query behind the dashboard panels above:
 
 ```promql
 sum by (method) (rate(grpc_stream_check_total{result="ok"}[5m]))
@@ -268,7 +266,7 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 | `grpc_stream_error_total{code}` | counter | failures by gRPC status code (`UNAVAILABLE`, `DEADLINE_EXCEEDED`, …) |
 | `grpc_stream_first_frame_ms` | gauge | time to first frame, last check |
 | `grpc_stream_first_frame_duration_seconds` | histogram | same, for percentiles over time |
-| `grpc_stream_max_inter_frame_ms` | gauge | worst gap between frames within a check — sustained-flow health |
+| `grpc_stream_max_inter_frame_ms` | gauge | worst gap between frames within a check (sustained-flow health) |
 | `grpc_stream_frames_last_check` | gauge | frames received in the last check |
 | `grpc_stream_frames_total` | counter | frames received, ever |
 | `grpc_stream_validation_fail_total{rule}` | counter | payload failures: `missing_field`/`mismatch`/`invalid_timestamp` |
@@ -281,18 +279,7 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 Ready-made Prometheus rules ship in
 [`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): nine alerts with
 severities, `for:` windows, and runbook-style descriptions, copy-paste compatible with plain
-Prometheus `rule_files:` and with a prometheus-operator `PrometheusRule`. Highlights:
-
-| Alert | Condition | Severity |
-|---|---|---|
-| `GrpcStreamDown` | `grpc_stream_up == 0` for 2m — no valid data | critical |
-| `GrpcStreamFirstFrameSlow` | first frame > 2s for 5m — degrading before dark | warning |
-| `GrpcStreamStuttering` | inter-frame gap > 5s — producer not keeping up | warning |
-| `GrpcStreamPayloadInvalid` | validation failures — data went bad after a deploy | critical |
-| `GrpcStreamDataStale` | checks keep finding frames older than the freshness limit | critical |
-| `GrpcStreamErrors` | repeated gRPC errors by status code | warning |
-| `GrpcStreamNoRecentSuccess` | nothing fully green in 5m | critical |
-| `GrpcStreamsCheckerDead` | the checker itself stopped — silence ≠ health | critical |
+Prometheus `rule_files:` and with a prometheus-operator `PrometheusRule`.
 
 ## Docker
 
@@ -307,31 +294,12 @@ docker run -p 4777:4777 \
 
 ## Kubernetes
 
-Ready-made manifests in [`deploy/kubernetes/`](deploy/kubernetes/):
-
-- [`checker.yaml`](deploy/kubernetes/checker.yaml) — ConfigMaps (streams.json + protos), Deployment
-  with liveness/readiness probes, conservative resources (`25m/96Mi` requests, `200m/256Mi` limits —
-  the checker idles between runs), hardened securityContext (non-root, read-only rootfs, no caps),
-  and a Service exposing `/metrics`.
-- [`servicemonitor.yaml`](deploy/kubernetes/servicemonitor.yaml) — ServiceMonitor + PrometheusRule
-  wrapper for prometheus-operator; the rule groups come from
-  [`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml).
-
-```bash
-kubectl apply -f deploy/kubernetes/checker.yaml
-# prometheus-operator users:
-kubectl apply -f deploy/kubernetes/servicemonitor.yaml
-```
-
-Auth tokens belong in a `Secret` exposed as an env var (`GRPC_TOKEN`) — the config file references
-it as `${GRPC_TOKEN}`, so no credentials ever live in the ConfigMap.
-
-## Helm
-
-A chart in [`deploy/helm/grpc-streams-checker/`](deploy/helm/grpc-streams-checker/) renders the same
-objects as the plain manifests: ConfigMaps for `streams.json` and the `.proto` files, a Deployment
-with probes, the same resources and hardened securityContext, a Service, and optionally a
-ServiceMonitor and a PrometheusRule carrying the shipped rules from
+Deploy with the Helm chart in [`deploy/helm/grpc-streams-checker/`](deploy/helm/grpc-streams-checker/).
+It renders ConfigMaps for `streams.json` and the `.proto` files, a Deployment with liveness and
+readiness probes, conservative resources (`25m/96Mi` requests, `200m/256Mi` limits; the checker
+idles between runs) and a hardened securityContext (non-root, read-only rootfs, no capabilities), a
+Service exposing `/metrics`, and optionally a ServiceMonitor and a PrometheusRule carrying the
+shipped rules from
 [`files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml).
 
 ```bash
@@ -341,8 +309,12 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
   -f my-values.yaml
 ```
 
-Build the image from the repo `Dockerfile` and push it to your registry first. A minimal
-`my-values.yaml`:
+To apply plain manifests with kubectl instead of a Helm release:
+`helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.
+
+Build the image from the repo `Dockerfile` and push it to your registry first. Auth tokens belong
+in a `Secret` exposed as an env var (`GRPC_TOKEN`); the config references it as `${GRPC_TOKEN}`, so
+no credentials live in the ConfigMap. A minimal `my-values.yaml`:
 
 ```yaml
 config:                       # rendered as streams.json, same schema as streams.example.json
@@ -381,24 +353,17 @@ annotation-based scraping, plus the usual `resources`, `nodeSelector`, `tolerati
 `podAnnotations`, `imagePullSecrets`. Pods roll automatically when the config or the protos change.
 See [`values.yaml`](deploy/helm/grpc-streams-checker/values.yaml) for every key.
 
-## The pattern generalizes
-
-The same "open it, demand frames, validate payloads" approach works for any long-lived push
-transport — WebSocket, SSE, message-queue consumers. The value is turning *"is data actually
-flowing, and is it valid?"* into labelled metrics you page yourself about, instead of something a
-customer reports.
-
 ## Built on
 
 This tool is a thin, opinionated layer over excellent open-source work:
 
-- [`@grpc/grpc-js`](https://github.com/grpc/grpc-node) — the pure-JS gRPC client that carries every check.
-- [`@grpc/proto-loader`](https://github.com/grpc/grpc-node/tree/master/packages/proto-loader) — runtime
+- [`@grpc/grpc-js`](https://github.com/grpc/grpc-node): the pure-JS gRPC client that carries every check.
+- [`@grpc/proto-loader`](https://github.com/grpc/grpc-node/tree/master/packages/proto-loader): runtime
   `.proto` loading (via [`protobufjs`](https://github.com/protobufjs/protobuf.js)); the reason there is no codegen step.
 - [`@prometheus-io/client`](https://github.com/prometheus/client_js): Prometheus metrics for Node.
-- [`pino`](https://github.com/pinojs/pino) — fast structured JSON logging.
+- [`pino`](https://github.com/pinojs/pino): fast structured JSON logging.
 
 ## License
 
-[Apache License 2.0](LICENSE) — free to use, modify, and distribute; keep the copyright and
+[Apache License 2.0](LICENSE): free to use, modify, and distribute; keep the copyright and
 `NOTICE`. Copyright 2026 Daniil Romashov.

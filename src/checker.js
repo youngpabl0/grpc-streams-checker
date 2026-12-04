@@ -8,8 +8,8 @@ const path = require('path');
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 const { buildMetadata } = require('./auth');
-const { validateFrame } = require('./validate');
-const { resolveViaReflection } = require('./reflection');
+const { validateFrame, dig } = require('./validate');
+const { LOADER_OPTS, resolveViaReflection } = require('./reflection');
 const { checkFreshness } = require('./freshness');
 
 // Proto definitions are parsed once per (proto, includeDirs) and cached across checks.
@@ -24,11 +24,7 @@ function loadFromProto(streamDef, includeDirs) {
   let packageDef = packageCache.get(cacheKey);
   if (!packageDef) {
     packageDef = protoLoader.loadSync(path.resolve(streamDef.proto), {
-      keepCase: true,
-      longs: String,
-      enums: String,
-      defaults: true,
-      oneofs: true,
+      ...LOADER_OPTS,
       // lets your proto `import "common/types.proto";` resolve
       includeDirs: (includeDirs || []).map((d) => path.resolve(d)),
     });
@@ -54,8 +50,6 @@ function loadFromReflection(streamDef, target, useTls, creds, opts) {
       timeoutMs: opts.timeoutMs,
     });
     reflectionCache.set(key, pending);
-    // a failed lookup is not cached: the next run asks the server again
-    pending.catch(() => { if (reflectionCache.get(key) === pending) reflectionCache.delete(key); });
   }
   return pending;
 }
@@ -70,16 +64,12 @@ async function loadService(streamDef, ctx) {
     ? await loadFromReflection(streamDef, ctx.target, ctx.useTls, ctx.creds, ctx.opts)
     : loadFromProto(streamDef, ctx.opts.includeDirs);
   const root = grpc.loadPackageDefinition(packageDef);
-  const ServiceCtor = resolve(root, `${streamDef.package}.${streamDef.service}`);
+  const ServiceCtor = dig(root, `${streamDef.package}.${streamDef.service}`);
   if (typeof ServiceCtor !== 'function') {
     const source = streamDef.reflection ? `server reflection at ${ctx.target}` : streamDef.proto;
     throw new Error(`service "${streamDef.package}.${streamDef.service}" not found in ${source}`);
   }
   return ServiceCtor;
-}
-
-function resolve(obj, dotted) {
-  return dotted.split('.').reduce((node, key) => (node ? node[key] : undefined), obj);
 }
 
 /**
@@ -89,7 +79,7 @@ function resolve(obj, dotted) {
  * validating each frame's payload against `streamDef.expect`. It measures
  * time-to-first-frame and the largest inter-frame gap, then cancels the stream.
  *
- * Never rejects — always resolves to a structured result so one bad stream
+ * Never rejects: always resolves to a structured result so one bad stream
  * cannot take down the whole run.
  *
  * The schema comes from `streamDef.proto` or, with `streamDef.reflection`,
@@ -118,7 +108,8 @@ function checkStream(streamDef, opts) {
       error: err.message, failedRule: null, dataAgeSeconds: null,
     }),
   ).then((out) => {
-    // A server redeployed with a changed schema gets re-resolved on the next run.
+    // Any error drops the cached descriptors: a failed lookup is retried and a
+    // server redeployed with a changed schema is re-resolved on the next run.
     if (streamDef.reflection && out.result === 'error') {
       reflectionCache.delete(reflectionKey(target, useTls, `${streamDef.package}.${streamDef.service}`));
     }

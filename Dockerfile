@@ -5,7 +5,11 @@ FROM node:26-alpine
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm ci --omit=dev
+# Alpine security fixes, then the dependencies. npm is needed only for the
+# install and is removed with its bundled packages: the checker runs on node alone.
+RUN apk upgrade --no-cache \
+  && npm ci --omit=dev \
+  && rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /root/.npm
 
 COPY src/ src/
 COPY LICENSE NOTICE ./

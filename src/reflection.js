@@ -170,6 +170,7 @@ function collectFiles(version, target, creds, symbol, metadata, deadline) {
         return;
       }
       const protos = (res.file_descriptor_response && res.file_descriptor_response.file_descriptor_proto) || [];
+      const deps = [];
       for (const buf of protos) {
         let info;
         try {
@@ -179,12 +180,11 @@ function collectFiles(version, target, creds, symbol, metadata, deadline) {
           return;
         }
         if (!files.has(info.name)) files.set(info.name, buf);
+        deps.push(...info.dependencies);
       }
       // ask for imports the server did not volunteer
-      for (const buf of protos) {
-        for (const dep of fileDescriptorInfo(buf).dependencies) {
-          if (!files.has(dep)) request({ file_by_filename: dep }, `file:${dep}`);
-        }
+      for (const dep of deps) {
+        if (!files.has(dep)) request({ file_by_filename: dep }, `file:${dep}`);
       }
       if (pending === 0) finish(null, { files: [...files.values()], missingWellKnown });
     });
@@ -235,5 +235,5 @@ async function resolveViaReflection({ target, creds, symbol, metadata, timeoutMs
 }
 
 module.exports = {
-  resolveViaReflection, fileDescriptorInfo, fileDescriptorSet, wellKnownDescriptors,
+  LOADER_OPTS, resolveViaReflection, fileDescriptorInfo, fileDescriptorSet, wellKnownDescriptors,
 };

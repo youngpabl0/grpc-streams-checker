@@ -8,10 +8,10 @@
  * Validate one decoded frame against the stream's `expect` rules.
  *
  * Supported rules:
- *   expect.fields  — array of dotted paths that must exist and be non-empty
- *                    (e.g. ["price", "meta.ts"]).
- *   expect.match   — object of dotted path -> expected value. String values
- *                    starting and ending with "/" are treated as regexes.
+ *   expect.fields: array of dotted paths that must exist and be non-empty
+ *                  (e.g. ["price", "meta.ts"]).
+ *   expect.match:  object of dotted path -> expected value. String values
+ *                  starting and ending with "/" are treated as regexes.
  *
  * @param {object} frame decoded protobuf message (plain object)
  * @param {object} [expect] validation rules from the stream config

@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for considering a contribution — issues, docs, and PRs are all welcome.
+Thanks for considering a contribution: issues, docs, and PRs are all welcome.
 
 ## Dev setup
 
@@ -22,9 +22,9 @@ node src/index.js --once
 
 ## Pull requests
 
-- Keep the dependency footprint small — this tool is deliberately light; new runtime
+- Keep the dependency footprint small. This tool is deliberately light; new runtime
   dependencies need a good reason.
-- Add or update tests for behavior changes (`test/` — unit for pure logic, the
+- Add or update tests for behavior changes (`test/`: unit for pure logic, the
   integration suite spins a real in-process gRPC server).
 - `npm test && npm run lint` must pass; CI runs both on Node 22, 24 and 26.
 - New metrics: follow the existing label set (`stream`, `method`, `addr`, `dc`) and

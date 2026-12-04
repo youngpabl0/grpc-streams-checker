@@ -30,7 +30,7 @@ function numberProblem(value, integer, max) {
 }
 
 /**
- * Load and validate the checker config. Fails fast with a precise message —
+ * Load and validate the checker config. Fails fast with a precise message:
  * a typo in the config should kill startup, not surface as a cryptic
  * per-check runtime error an hour later.
  *
@@ -122,14 +122,14 @@ function loadConfig(configPath, env = process.env) {
       problems.push(`${tag}: missing required field "proto" (or set "reflection": true to load the schema from the server)`);
     }
     if (s.name) {
-      if (seen.has(s.name)) problems.push(`duplicate stream name "${s.name}" — metric series would collide`);
+      if (seen.has(s.name)) problems.push(`duplicate stream name "${s.name}": metric series would collide`);
       seen.add(s.name);
     }
     if (s.proto && !fs.existsSync(path.resolve(s.proto))) {
       problems.push(`${tag}: proto file not found: ${path.resolve(s.proto)}`);
     }
     if (!s.addr && !cfg.addr) {
-      problems.push(`${tag}: no addr — set a top-level "addr" or a per-stream override`);
+      problems.push(`${tag}: no addr: set a top-level "addr" or a per-stream override`);
     }
   });
 

@@ -3,7 +3,6 @@
   "version": "1.0.0",
   "description": "Synthetic monitoring for gRPC server-side streams: open each stream on a schedule, verify that frames actually arrive, and export Prometheus metrics.",
   "type": "commonjs",
-  "main": "src/index.js",
   "bin": {
     "grpc-streams-checker": "src/index.js"
   },

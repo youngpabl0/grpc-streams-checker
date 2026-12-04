@@ -14,17 +14,16 @@ const path = require('node:path');
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 const { checkStream } = require('../src/checker');
+const { LOADER_OPTS } = require('../src/reflection');
 
 const PROTO = path.join(__dirname, '..', 'examples', 'price.proto');
-const packageDef = protoLoader.loadSync(PROTO, {
-  keepCase: true, longs: String, enums: String, defaults: true, oneofs: true,
-});
+const packageDef = protoLoader.loadSync(PROTO, LOADER_OPTS);
 const proto = grpc.loadPackageDefinition(packageDef);
 
 let server;
 let addr;
 
-// One server, per-symbol behavior — each test picks its mode via request.symbol.
+// One server, per-symbol behavior: each test picks its mode via request.symbol.
 function priceStream(call) {
   const mode = call.request.symbol;
   if (mode === 'SILENT') return; // stream open, no frames
@@ -48,7 +47,7 @@ function priceStream(call) {
     return;
   }
 
-  // default: healthy — frame every 20ms
+  // default: healthy, a frame every 20ms
   const timer = setInterval(() => {
     call.write({ symbol: mode, price: 100 + Math.random(), ts: Date.now() });
   }, 20);
@@ -134,15 +133,6 @@ test('bad service name in config -> error, does not throw', async () => {
   );
   assert.equal(out.result, 'error');
   assert.match(out.error, /not found/);
-});
-
-test('fresh data with a freshness rule -> ok and reports the data age', async () => {
-  const out = await checkStream(
-    streamDef('OK', { freshness: { field: 'ts', maxAgeSeconds: 10 } }),
-    opts({ minFrames: 3 }),
-  );
-  assert.equal(out.result, 'ok', out.error);
-  assert.ok(out.dataAgeSeconds !== null && out.dataAgeSeconds < 10, `dataAgeSeconds=${out.dataAgeSeconds}`);
 });
 
 test('cached data pushed over and over -> stale, with the observed age', async () => {

@@ -19,9 +19,10 @@ const protoLoader = require('@grpc/proto-loader');
 const { ReflectionService } = require('@grpc/reflection');
 const { checkStream, clearReflectionCache } = require('../src/checker');
 const descriptor = require('protobufjs/ext/descriptor');
-const { fileDescriptorInfo, fileDescriptorSet, wellKnownDescriptors } = require('../src/reflection');
+const {
+  LOADER_OPTS: LOADER, fileDescriptorInfo, fileDescriptorSet, wellKnownDescriptors,
+} = require('../src/reflection');
 
-const LOADER = { keepCase: true, longs: String, enums: String, defaults: true, oneofs: true };
 const PRICE_PROTO = path.join(__dirname, '..', 'examples', 'price.proto');
 const FIXTURES = path.join(__dirname, 'fixtures');
 

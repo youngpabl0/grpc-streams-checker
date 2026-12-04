@@ -23,16 +23,15 @@ function onlyFilter() {
 
 let runInFlight = false;
 
-async function runOnce(cfg) {
+async function runOnce(cfg, only) {
   // A slow backend must not stack runs on top of each other: if the previous
   // pass is still going when the interval fires, skip and say so.
   if (runInFlight) {
-    logger.warn('previous check run still in flight — skipping this tick (interval < slowest check?)');
+    logger.warn('previous check run still in flight, skipping this tick (interval < slowest check?)');
     return [];
   }
   runInFlight = true;
   try {
-    const only = onlyFilter();
     const streams = cfg.streams.filter((s) => !only || only.has(s.name));
 
     const results = await Promise.all(streams.map(async (s) => {
@@ -60,9 +59,7 @@ async function runOnce(cfg) {
       }
       metrics.framesLastCheck.set(labels, out.frames);
       if (out.frames > 1) metrics.maxInterFrameMs.set(labels, out.maxGapMs);
-      if (out.dataAgeSeconds !== null && out.dataAgeSeconds !== undefined) {
-        metrics.dataAgeSeconds.set(labels, out.dataAgeSeconds);
-      }
+      if (out.dataAgeSeconds != null) metrics.dataAgeSeconds.set(labels, out.dataAgeSeconds);
       if (out.result === 'ok') metrics.lastSuccess.set(labels, Math.floor(Date.now() / 1000));
 
       const line = {
@@ -71,8 +68,7 @@ async function runOnce(cfg) {
         frames: out.frames,
         firstFrameMs: Math.round(out.firstFrameMs),
         maxGapMs: Math.round(out.maxGapMs),
-        dataAgeSeconds: out.dataAgeSeconds === null || out.dataAgeSeconds === undefined
-          ? undefined : Math.round(out.dataAgeSeconds * 10) / 10,
+        dataAgeSeconds: out.dataAgeSeconds != null ? Math.round(out.dataAgeSeconds * 10) / 10 : undefined,
         code: out.code,
         error: out.error,
       };
@@ -104,9 +100,10 @@ function main() {
     },
     'starting grpc-streams-checker',
   );
+  const only = onlyFilter();
 
   if (process.argv.includes('--once')) {
-    runOnce(cfg)
+    runOnce(cfg, only)
       .then((results) => {
         const failed = results.filter((r) => r.result !== 'ok').length;
         process.exit(failed === 0 ? 0 : 1); // non-zero exit → usable as a CI / cron gate
@@ -137,11 +134,11 @@ function main() {
   });
   httpServer.listen(cfg.port, () => logger.info({ port: cfg.port }, 'metrics server listening on /metrics'));
 
-  const loop = () => runOnce(cfg).catch((err) => logger.error({ err: err.message }, 'run failed'));
+  const loop = () => runOnce(cfg, only).catch((err) => logger.error({ err: err.message }, 'run failed'));
   loop();
   const interval = setInterval(loop, cfg.intervalSeconds * 1000);
 
-  // Graceful shutdown: Kubernetes sends SIGTERM on rollout/eviction — exit
+  // Graceful shutdown: Kubernetes sends SIGTERM on rollout/eviction; exit
   // promptly instead of hanging until the grace period kills us.
   const shutdown = (signal) => {
     logger.info({ signal }, 'shutting down');

@@ -13,8 +13,8 @@ const grpc = require('@grpc/grpc-js');
  * `authorization: Bearer <token>`; `auth.metadata` sets arbitrary headers.
  * Both support `${ENV_VAR}` expansion so secrets stay out of the config file.
  *
- * This is the single seam to extend for real auth — mint a JWT, sign a
- * request (e.g. AWS SigV4), or attach mTLS — without touching the checker.
+ * This is the single seam to extend for real auth (mint a JWT, sign a
+ * request, e.g. AWS SigV4, or attach mTLS) without touching the checker.
  *
  * @param {object} [auth] optional auth config
  * @return {grpc.Metadata}

@@ -14,12 +14,11 @@ const path = require('node:path');
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 const { checkStream } = require('../src/checker');
+const { LOADER_OPTS } = require('../src/reflection');
 
 const FIXTURES = path.join(__dirname, 'fixtures');
 const PROTO = path.join(FIXTURES, 'clock.proto');
-const packageDef = protoLoader.loadSync(PROTO, {
-  keepCase: true, longs: String, enums: String, defaults: true, oneofs: true, includeDirs: [FIXTURES],
-});
+const packageDef = protoLoader.loadSync(PROTO, { ...LOADER_OPTS, includeDirs: [FIXTURES] });
 const clock = grpc.loadPackageDefinition(packageDef);
 
 // request.mode: "fresh" stamps frames with now, "stale" with five minutes ago

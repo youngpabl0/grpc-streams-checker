@@ -1,7 +1,7 @@
 # Copyright 2026 Daniil Romashov
 # SPDX-License-Identifier: Apache-2.0
 #
-# Default values for grpc-streams-checker. Mirrors deploy/kubernetes/checker.yaml.
+# Default values for grpc-streams-checker.
 
 replicaCount: 1
 

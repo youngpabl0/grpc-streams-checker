@@ -29,10 +29,9 @@
 const path = require('path');
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
+const { LOADER_OPTS } = require('../src/reflection');
 
-const packageDef = protoLoader.loadSync(path.join(__dirname, 'price.proto'), {
-  keepCase: true, longs: String, enums: String, defaults: true, oneofs: true,
-});
+const packageDef = protoLoader.loadSync(path.join(__dirname, 'price.proto'), LOADER_OPTS);
 const proto = grpc.loadPackageDefinition(packageDef);
 
 function flag(name) {
@@ -109,12 +108,6 @@ if (reflection) {
 }
 server.bindAsync(`0.0.0.0:${port}`, grpc.ServerCredentials.createInsecure(), (err) => {
   if (err) { console.error(err); process.exit(1); }
-  let mode;
-  if (cycleSeconds > 0) mode = `cycle (${CYCLE.join(' > ')}, ${cycleSeconds}s each)`;
-  else if (silent) mode = 'silent';
-  else if (broken) mode = 'broken';
-  else if (stale) mode = 'stale (cached tick, 60s old)';
-  else if (errorCode) mode = `error ${errorCode}`;
-  else mode = `normal (frame every ${delayMs}ms${jitterMs ? `, up to ${jitterMs}ms jitter` : ''})`;
+  const mode = cycleSeconds > 0 ? `cycle (${CYCLE.join(' > ')}, ${cycleSeconds}s each)` : currentMode();
   console.log(`demo PriceService on :${port}, mode: ${mode}${reflection ? ', reflection on' : ''}`);
 });
