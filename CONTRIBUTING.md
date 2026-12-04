@@ -2,6 +2,8 @@
 
 Thanks for considering a contribution: issues, docs, and PRs are all welcome.
 
+Layout, commands and code conventions for humans and AI coding agents: [AGENTS.md](AGENTS.md).
+
 ## Dev setup
 
 ```bash

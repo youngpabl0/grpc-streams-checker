@@ -1,0 +1,63 @@
+# AGENTS.md
+
+Instructions for AI coding agents and human contributors. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup and pull requests; this file adds the rules for changing the code.
+
+## Layout
+
+- `src/`: the checker. `index.js` is the CLI entry; `checker.js`, `config.js`, `validate.js`, `freshness.js`, `reflection.js`, `auth.js`, `metrics.js`, `logger.js`; `src/proto/` holds the bundled gRPC reflection protos.
+- `test/`: `node:test` suites (`*.integration.test.js` start a real in-process gRPC server), proto fixtures in `test/fixtures/`, promtool unit tests of the alert rules in `grpc-streams-checker.rules.test.yml`.
+- `examples/`: `demo-server.js` and `price.proto`; `streams.example.json` in the root is the quick start config.
+- `deploy/helm/grpc-streams-checker/`: the Helm chart; `files/grpc-streams-checker.rules.yml` holds the alert rules.
+- `deploy/docker-compose/`: demo stack (demo servers, checker, Prometheus, Grafana). `deploy/grafana/`: standalone dashboard JSON. `docs/`: README screenshot.
+
+## Commands
+
+```bash
+npm ci
+npm test            # node --test
+npm run lint        # eslint src examples test
+```
+
+Quick start from a fresh clone (exits non-zero if any stream fails):
+
+```bash
+node examples/demo-server.js &
+cp streams.example.json streams.json
+node src/index.js --once
+```
+
+Demo stack: `cd deploy/docker-compose && docker compose up --build`; stop with `docker compose down -v`.
+
+Chart and alert rules, as CI runs them (CI takes `promtool` from the `prom/prometheus:v3.16.0` image; rendering needs `yq`; delete `rendered.rules.yml` afterwards, git does not ignore it):
+
+```bash
+helm lint --strict deploy/helm/grpc-streams-checker
+helm template ci deploy/helm/grpc-streams-checker \
+  --set serviceMonitor.enabled=true,prometheusRule.enabled=true > /dev/null
+helm template ci deploy/helm/grpc-streams-checker --set prometheusRule.enabled=true \
+  --show-only templates/prometheusrule.yaml | yq '.spec' > rendered.rules.yml
+promtool check rules rendered.rules.yml
+promtool test rules test/grpc-streams-checker.rules.test.yml
+```
+
+## Keep green before a push
+
+- CI job `build` on Node 22, 24 and 26: `npm ci`, `npm run lint`, `npm test`. `npm test` also runs the fresh-clone quick start (`test/example-configs.test.js`), so a broken example fails it.
+- CI job `helm`: the chart and alert rule commands above.
+
+## Conventions
+
+- Smallest complete change: do what the task needs and nothing around it.
+- Reuse existing helpers (for example `dig()` in `src/validate.js`, `LOADER_OPTS` in `src/reflection.js`) instead of writing new copies.
+- No new dependency for something a few lines of code can do.
+- No options, flags or abstractions nobody asked for.
+- Never cut validation or error handling: a bad config exits with code 2 and names the setting.
+- Non-trivial logic gets a test in `test/`.
+- Alert rules live only in `deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`. The chart and the compose demo load that file; nothing duplicates it.
+- A change to metrics or config updates the README (metrics table, configuration and environment overrides) and `CHANGELOG.md`. New metrics keep the label set `stream`, `method`, `addr`, `dc`.
+- Flag a breaking change as breaking, in the commit message and in `CHANGELOG.md`.
+- New source files carry the SPDX header (`Apache-2.0`) like the existing ones.
+
+## Commit style
+
+From `git log`: one logical change per commit. A short capitalized subject without a trailing period, either imperative ("Fix alerts and config validation") or a feature name and a colon ("Server reflection: streams can resolve their schema from the server"). Then a blank line and a body that says what changed and why, as `- ` bullets or short paragraphs wrapped at about 72 columns. No trailers.
