@@ -39,6 +39,17 @@ function priceStream(call) {
   call.on('error', () => clearInterval(timer));
 }
 
+// Bidirectional: ticks for the subscribed symbol until the client half-closes.
+function watchPrices(call) {
+  let timer;
+  call.on('data', (req) => {
+    clearInterval(timer);
+    timer = setInterval(() => call.write({ symbol: req.symbols[0], price: 100, ts: Date.now() }), 20);
+  });
+  call.on('end', () => { clearInterval(timer); call.end(); });
+  call.on('cancelled', () => clearInterval(timer));
+}
+
 function ticks(call) {
   const timer = setInterval(() => {
     const now = Date.now();
@@ -135,7 +146,7 @@ let noneAddr;
 before(async () => {
   const full = new grpc.Server();
   servers.push(full);
-  full.addService(price.example.v1.PriceService.service, { PriceStream: priceStream });
+  full.addService(price.example.v1.PriceService.service, { PriceStream: priceStream, WatchPrices: watchPrices });
   new ReflectionService(priceDef).addToServer(full);
   fullAddr = await bind(full);
 
@@ -175,6 +186,21 @@ test('reflection (v1): stream without a .proto resolves and passes validation', 
   );
   assert.equal(out.result, 'ok', out.error);
   assert.equal(out.frames, 3);
+});
+
+test('reflection: a bidirectional method is recognized from the fetched descriptor', async () => {
+  const out = await checkStream(
+    priceDefNoProto({
+      method: 'WatchPrices',
+      request: undefined,
+      requests: [{ action: 'subscribe', symbols: ['ETHUSD'] }],
+      teardown: [{ action: 'unsubscribe', symbols: ['ETHUSD'] }],
+      expect: { match: { symbol: 'ETHUSD' } },
+    }),
+    opts(fullAddr, { minFrames: 2 }),
+  );
+  assert.equal(out.result, 'ok', out.error);
+  assert.equal(out.frames, 2);
 });
 
 test('reflection (v1alpha fallback): fetches imports one by one, tolerates missing well-known types', async () => {

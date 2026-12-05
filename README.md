@@ -1,7 +1,8 @@
 # grpc-streams-checker
 
-Synthetic monitoring for gRPC **server-side streams**: opens every stream like a real client,
-demands real frames with valid payloads, and exports rich Prometheus metrics you can page on.
+Synthetic monitoring for gRPC **streams** (server-side, bidirectional and client-side): opens every
+stream like a real client, demands real frames with valid payloads, and exports rich Prometheus
+metrics you can page on.
 
 [![CI](https://github.com/youngpabl0/grpc-streams-checker/actions/workflows/ci.yml/badge.svg)](https://github.com/youngpabl0/grpc-streams-checker/actions)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
@@ -38,12 +39,15 @@ For every stream in your config, on every run, the checker:
 
 1. **loads the `.proto` at runtime** (no codegen, no stale stubs: add a stream by pointing at a file);
    or, with `"reflection": true`, **fetches the schema from the server** through gRPC server reflection;
-2. **opens the server-side streaming RPC** as a real client (TLS or plaintext, optional auth metadata);
+2. **opens the streaming RPC** as a real client (TLS or plaintext, optional auth metadata); a
+   [bidirectional or client-side stream](#bidirectional-and-client-streaming-checks) also gets the
+   request frames you configure;
 3. **collects `minFrames` frames** (default 1; set 3–5 to verify *sustained* flow, not just a first burp)
    within the time budget, measuring time-to-first-frame and the largest inter-frame gap;
 4. **validates every frame's payload** against your rules: required fields, exact matches, regexes;
    with a `freshness` rule it also checks that the timestamp inside each frame is recent;
-5. **cancels the stream** and writes the outcome to Prometheus metrics.
+5. **cancels the stream** (a bidirectional stream gets its teardown frames and a half-close instead)
+   and writes the outcome to Prometheus metrics.
 
 One bad stream never fails the run; every failure mode gets its own result label:
 `ok` · `timeout` · `insufficient_frames` · `validation_failed` · `stale` · `error` (with the gRPC status code).
@@ -101,7 +105,7 @@ docker compose up --build
 | Prometheus, alert rules | <http://localhost:9090/alerts> |
 | Checker metrics | <http://localhost:4777/metrics> |
 
-The stack checks six streams: two healthy, one slow (big inter-frame gaps, the occasional
+The stack checks seven streams: three healthy (one of them bidirectional), one slow (big inter-frame gaps, the occasional
 `insufficient_frames`), one with empty payloads (`validation_failed`), one that opens and never
 sends a frame (`timeout`), and one flaky server that cycles through normal, slow, broken, silent
 and `UNAVAILABLE` every 3 minutes, so failures and recoveries show up on the graphs. Stop it with
@@ -135,8 +139,11 @@ the variable at the top).
       "proto": "protos/price.proto",       // path to the .proto file
       "package": "example.v1",
       "service": "PriceService",
-      "method": "PriceStream",             // a server-side streaming RPC
+      "method": "PriceStream",             // any streaming RPC: server-side, bidirectional, client-side
       "request": { "symbol": "BTCUSD" },   // request message for the call
+      // "requests": [{...}, {...}],       // instead of "request": frames for a bidirectional or client stream
+      // "requestDelayMs": 500,            // pause between the "requests" frames
+      // "teardown": [{...}],              // bidirectional: frames sent before the half-close
       "minFrames": 3,                      // per-stream override
       "timeoutMs": 10000,                  // per-stream override
       "addr": "other-host:443",            // per-stream override
@@ -155,6 +162,59 @@ the variable at the top).
   ]
 }
 ```
+
+### Bidirectional and client-streaming checks
+
+The checker reads the kind of call from the method in the schema (the `.proto` file or server
+reflection); the config only says what to send.
+
+- **Bidirectional** (`rpc M(stream A) returns (stream B)`): once the stream is open the checker
+  sends the frames in `requests` in order, `requestDelayMs` apart (back to back if unset). Every
+  response frame gets the usual checks: `minFrames`, time to first frame, the largest inter-frame
+  gap, `expect` and `freshness`. The check passes when `minFrames` valid frames have arrived **and**
+  every request frame has been sent, so a later frame (a filter update, say) goes out mid-stream
+  while the responses are still being checked. Then the checker leaves like a real client: it sends
+  the `teardown` frames, if any, half-closes its side and waits for the server to end the call. A
+  server that keeps the call open is cut off at the call deadline (`timeoutMs` plus 1 second); the
+  result is already decided by then. The teardown frames also go out when a check fails while the
+  stream is still open.
+- **Client-side streaming** (`rpc M(stream A) returns (B)`): the checker sends the `requests`
+  frames, half-closes and checks the single response with `expect` and `freshness`. `minFrames`
+  does not apply (there is one response); no response within `timeoutMs` gives `result="timeout"`.
+- A single `request` works as a one-frame `requests` list. `requests` on a server-streaming method,
+  or `teardown` on anything but a bidirectional one, ends the check with `result="error"` and a
+  message that says why.
+- At startup `requests` and `teardown` must be non-empty arrays of objects, `request` and
+  `requests` are not allowed together, and sending all `requests` frames must fit in the check
+  budget: (frames - 1) x `requestDelayMs` below `timeoutMs`. A bad value stops the checker with exit
+  code 2 and names the setting.
+
+Example: a delivery tracker with
+`rpc WatchDeliveries(stream WatchRequest) returns (stream DeliveryEvent)`. Open the stream and
+subscribe to two zones, expect at least 3 `DeliveryEvent` frames within 5 s with `status` and
+`updated_at` set, then unsubscribe and close:
+
+```json
+{
+  "name": "deliveries_watch",
+  "proto": "protos/dispatch.proto",
+  "package": "dispatch.v1",
+  "service": "DispatchTracker",
+  "method": "WatchDeliveries",
+  "requests": [{ "action": "subscribe", "zone_ids": ["eu-central-1", "eu-west-2"] }],
+  "teardown": [{ "action": "unsubscribe", "zone_ids": ["eu-central-1", "eu-west-2"] }],
+  "minFrames": 3,
+  "timeoutMs": 5000,
+  "expect": { "fields": ["status", "updated_at"] }
+}
+```
+
+To also require recent data, add `"freshness": { "field": "updated_at", "maxAgeSeconds": 30 }`. To
+change the subscription mid-stream, put the second frame in `requests` and set `requestDelayMs`.
+
+Try it: the demo server also serves `WatchPrices` (bidirectional: subscribe, ticks, unsubscribe) and
+`RecordTicks` (client stream: send ticks, get a count), and `streams.example.json` checks both
+(`price_watch`, `tick_recorder`).
 
 ### Data freshness
 

@@ -26,6 +26,16 @@
       "expect": { "fields": ["symbol", "price", "ts"], "match": { "symbol": "/^ETH/" } }
     },
     {
+      "name": "btc_watch",
+      "proto": "examples/price.proto",
+      "package": "example.v1",
+      "service": "PriceService",
+      "method": "WatchPrices",
+      "requests": [{ "action": "subscribe", "symbols": ["BTCUSD"] }],
+      "teardown": [{ "action": "unsubscribe", "symbols": ["BTCUSD"] }],
+      "expect": { "fields": ["symbol", "price", "ts"], "match": { "symbol": "BTCUSD" } }
+    },
+    {
       "name": "slow_quotes",
       "addr": "demo-slow:50051",
       "proto": "examples/price.proto",

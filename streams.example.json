@@ -39,6 +39,31 @@
       "_override_note": "Per-stream overrides: addr, tls, timeoutMs, minFrames, e.g. \"addr\": \"other-host:443\", \"tls\": true.",
       "timeoutMs": 10000,
       "expect": { "fields": ["price"], "match": { "symbol": "/^ETH/" } }
+    },
+    {
+      "name": "price_watch",
+      "proto": "examples/price.proto",
+      "package": "example.v1",
+      "service": "PriceService",
+      "method": "WatchPrices",
+      "_bidi_note": "Bidirectional: \"requests\" go out after the stream opens (\"requestDelayMs\" apart if set), \"teardown\" before the checker closes it.",
+      "requests": [{ "action": "subscribe", "symbols": ["BTCUSD", "ETHUSD"] }],
+      "teardown": [{ "action": "unsubscribe", "symbols": ["BTCUSD", "ETHUSD"] }],
+      "expect": { "fields": ["symbol", "price", "ts"], "match": { "symbol": "/^(BTC|ETH)USD$/" } },
+      "freshness": { "field": "ts", "maxAgeSeconds": 10 }
+    },
+    {
+      "name": "tick_recorder",
+      "proto": "examples/price.proto",
+      "package": "example.v1",
+      "service": "PriceService",
+      "method": "RecordTicks",
+      "_client_note": "Client streaming: every frame in \"requests\" is sent, the stream is half-closed, and the one response is validated.",
+      "requests": [
+        { "symbol": "BTCUSD", "price": 50000, "ts": 1 },
+        { "symbol": "BTCUSD", "price": 50001, "ts": 2 }
+      ],
+      "expect": { "fields": ["ts"], "match": { "count": 2 } }
     }
   ]
 }

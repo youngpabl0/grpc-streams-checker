@@ -138,6 +138,48 @@ test('malformed freshness rules -> each problem named', () => {
   );
 });
 
+test('requests, requestDelayMs and teardown load when well-formed', () => {
+  const s = {
+    ...validStream,
+    requests: [{ action: 'subscribe' }, { action: 'update' }],
+    requestDelayMs: 500,
+    teardown: [{ action: 'unsubscribe' }],
+  };
+  const cfg = loadConfig(tmpConfig({ addr: 'x:1', streams: [s] }), {});
+  assert.equal(cfg.streams[0].requests.length, 2);
+});
+
+test('malformed requests and teardown -> each problem named', () => {
+  for (const requests of [[], {}, [5], [{ a: 1 }, null], [[]]]) {
+    assert.throws(
+      () => loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, requests }] }), {}),
+      /stream "s1": "requests" must be a non-empty array of messages/,
+    );
+  }
+  assert.throws(
+    () => loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, teardown: 'bye' }] }), {}),
+    /stream "s1": "teardown" must be a non-empty array of messages/,
+  );
+  assert.throws(
+    () => loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, request: {}, requests: [{}] }] }), {}),
+    /stream "s1": set either "request" or "requests", not both/,
+  );
+});
+
+test('requestDelayMs: positive, only with requests, and within the check budget', () => {
+  const load = (extra, top = {}) => () => loadConfig(
+    tmpConfig({ addr: 'x:1', ...top, streams: [{ ...validStream, ...extra }] }), {},
+  );
+  assert.throws(load({ requests: [{}], requestDelayMs: 0 }), /"requestDelayMs" must be a positive number, got 0/);
+  assert.throws(load({ requestDelayMs: 100 }), /"requestDelayMs" needs "requests"/);
+  assert.throws(
+    load({ requests: [{}, {}, {}], requestDelayMs: 2500 }),
+    /sending "requests" 2500 ms apart takes 5000 ms, not less than the 5000 ms check budget/,
+  );
+  assert.throws(load({ requests: [{}, {}], requestDelayMs: 900, timeoutMs: 800 }), /the 800 ms check budget/);
+  assert.doesNotThrow(load({ requests: [{}, {}, {}], requestDelayMs: 2500 }, { firstFrameTimeoutMs: 6000 }));
+});
+
 test('non-numeric, zero and negative numbers from env -> rejected with the value', () => {
   const file = tmpConfig({ addr: 'x:1', streams: [validStream] });
   assert.throws(() => loadConfig(file, { INTERVAL_SECONDS: 'abc' }),

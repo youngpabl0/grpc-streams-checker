@@ -73,11 +73,21 @@ async function loadService(streamDef, ctx) {
 }
 
 /**
- * Open one server-side streaming RPC and consume it like a real client.
+ * Open one streaming RPC and consume it like a real client.
  *
- * The check collects up to `minFrames` frames (default 1) within `timeoutMs`,
- * validating each frame's payload against `streamDef.expect`. It measures
- * time-to-first-frame and the largest inter-frame gap, then cancels the stream.
+ * The method descriptor picks the call shape. A server-streaming method gets
+ * `streamDef.request`. A bidirectional or client-streaming method gets the
+ * frames in `streamDef.requests` (or `request` as a single frame), written
+ * `requestDelayMs` apart; a client stream then half-closes.
+ *
+ * The check collects up to `minFrames` frames (default 1; always 1 for a
+ * client stream, which returns one response) within `timeoutMs`, validating
+ * each frame's payload against `streamDef.expect`, and passes once every
+ * request frame has been sent too. It measures time-to-first-frame and the
+ * largest inter-frame gap, then cancels the stream. A bidirectional stream
+ * is left like a real client leaves it: the `teardown` frames, if any, then a
+ * half-close and a wait for the server to end the call (the call deadline
+ * bounds the wait).
  *
  * Never rejects: always resolves to a structured result so one bad stream
  * cannot take down the whole run.
@@ -120,7 +130,12 @@ function checkStream(streamDef, opts) {
 function runStream(ServiceCtor, streamDef, ctx) {
   const { target, creds, opts } = ctx;
   return new Promise((resolvePromise) => {
-    const minFrames = streamDef.minFrames || opts.minFrames || 1;
+    const method = ServiceCtor.service[streamDef.method]
+      || Object.values(ServiceCtor.service).find((m) => m.originalName === streamDef.method) || {};
+    const clientStream = Boolean(method.requestStream);
+    const bidi = clientStream && Boolean(method.responseStream);
+    const requests = clientStream ? streamDef.requests || [streamDef.request || {}] : [];
+    const minFrames = clientStream && !bidi ? 1 : streamDef.minFrames || opts.minFrames || 1;
     const clientInstance = new ServiceCtor(target, creds);
 
     const startedNs = process.hrtime.bigint();
@@ -128,17 +143,30 @@ function runStream(ServiceCtor, streamDef, ctx) {
     let firstFrameMs = 0;
     let maxGapMs = 0;
     let frames = 0;
+    let sent = 0;
     let dataAgeSeconds = null;
     let settled = false;
+    let closed = false; // the call already has its final status
+    let sendTimer;
     let call;
 
     const finish = (out) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try { if (call) call.cancel(); } catch { /* ignore */ }
-      try { clientInstance.close(); } catch { /* ignore */ }
-      resolvePromise(out);
+      clearTimeout(sendTimer);
+      const close = () => {
+        try { if (call) call.cancel(); } catch { /* ignore */ }
+        try { clientInstance.close(); } catch { /* ignore */ }
+        resolvePromise(out);
+      };
+      if (!bidi || !call || closed) return close();
+      // Leave a bidirectional stream like a real client: teardown frames, half-close,
+      // then let the server end the call (the deadline ends it if the server does not).
+      // A cancel here could overtake request frames the server has not read yet.
+      call.on('status', close);
+      for (const frame of streamDef.teardown || []) call.write(frame);
+      call.end();
     };
 
     const fail = (result, err, rule) => finish({
@@ -152,23 +180,15 @@ function runStream(ServiceCtor, streamDef, ctx) {
       dataAgeSeconds,
     });
 
-    const timer = setTimeout(() => {
-      if (frames === 0) fail('timeout', new Error(`no frame within ${opts.timeoutMs}ms`), null);
-      else fail('insufficient_frames', new Error(`only ${frames}/${minFrames} frames within ${opts.timeoutMs}ms`), null);
-    }, opts.timeoutMs);
+    const maybeFinish = () => {
+      if (frames >= minFrames && sent === requests.length) {
+        finish({
+          result: 'ok', firstFrameMs, maxGapMs, frames, code: null, error: null, failedRule: null, dataAgeSeconds,
+        });
+      }
+    };
 
-    try {
-      // deadline caps the call at the gRPC layer too, not only our timer
-      call = clientInstance[streamDef.method](
-        streamDef.request || {},
-        buildMetadata(opts.auth),
-        { deadline: new Date(Date.now() + opts.timeoutMs + 1000) },
-      );
-    } catch (err) {
-      return fail('error', err, null);
-    }
-
-    call.on('data', (frame) => {
+    const onFrame = (frame) => {
       if (settled) return;
       frames += 1;
       const now = process.hrtime.bigint();
@@ -191,16 +211,56 @@ function runStream(ServiceCtor, streamDef, ctx) {
         if (!fresh.ok) return fail(fresh.result, new Error(fresh.detail), fresh.rule);
       }
 
-      if (frames >= minFrames) {
-        finish({
-          result: 'ok', firstFrameMs, maxGapMs, frames, code: null, error: null, failedRule: null, dataAgeSeconds,
-        });
-      }
-    });
+      maybeFinish();
+    };
 
+    const onError = (err) => {
+      closed = true;
+      fail('error', err, null);
+    };
+
+    const timer = setTimeout(() => {
+      if (frames === 0) fail('timeout', new Error(`no frame within ${opts.timeoutMs}ms`), null);
+      else fail('insufficient_frames', new Error(`only ${frames}/${minFrames} frames within ${opts.timeoutMs}ms`), null);
+    }, opts.timeoutMs);
+
+    try {
+      if (!clientStream && streamDef.requests) {
+        throw new Error(`"requests" needs a client-streaming or bidirectional method; ${streamDef.method} takes one "request"`);
+      }
+      if (!bidi && streamDef.teardown) {
+        throw new Error(`"teardown" needs a bidirectional method; ${streamDef.method} is not one`);
+      }
+      const metadata = buildMetadata(opts.auth);
+      // deadline caps the call at the gRPC layer too, not only our timer
+      const options = { deadline: new Date(Date.now() + opts.timeoutMs + 1000) };
+      if (!clientStream) call = clientInstance[streamDef.method](streamDef.request || {}, metadata, options);
+      else if (bidi) call = clientInstance[streamDef.method](metadata, options);
+      else call = clientInstance[streamDef.method](metadata, options, (err, res) => (err ? onError(err) : onFrame(res)));
+    } catch (err) {
+      return fail('error', err, null);
+    }
+
+    call.on('data', onFrame);
     // cancel() after success surfaces here as CANCELLED; the `settled` guard drops it
-    call.on('error', (err) => fail('error', err, null));
+    call.on('error', onError);
+    call.on('status', () => { closed = true; });
     call.on('end', () => fail('error', new Error(`stream ended after ${frames}/${minFrames} frames`), null));
+
+    // Request frames go out in order, requestDelayMs apart; a client stream then half-closes.
+    // A frame counts as sent once gRPC has written it, so a cancel cannot overtake it.
+    const sendNext = () => {
+      if (settled) return;
+      call.write(requests[sent], (err) => {
+        if (settled) return;
+        if (err) return onError(err);
+        sent += 1;
+        if (sent < requests.length) sendTimer = setTimeout(sendNext, streamDef.requestDelayMs || 0);
+        else if (!bidi) call.end();
+        maybeFinish();
+      });
+    };
+    if (requests.length) sendNext();
   });
 }
 

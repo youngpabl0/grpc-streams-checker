@@ -29,6 +29,8 @@ function numberProblem(value, integer, max) {
   return null;
 }
 
+const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
 /**
  * Load and validate the checker config. Fails fast with a precise message:
  * a typo in the config should kill startup, not surface as a cryptic
@@ -50,7 +52,7 @@ function loadConfig(configPath, env = process.env) {
   } catch (err) {
     throw new Error(`config is not valid JSON: ${resolved}: ${err.message}`, { cause: err });
   }
-  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
+  if (!isObject(cfg)) {
     throw new Error(`config must be a JSON object: ${resolved}`);
   }
 
@@ -86,14 +88,34 @@ function loadConfig(configPath, env = process.env) {
 
   const seen = new Set();
   cfg.streams.forEach((s, i) => {
-    if (!s || typeof s !== 'object' || Array.isArray(s)) {
+    if (!isObject(s)) {
       problems.push(`streams[${i}]: must be an object`);
       return;
     }
     const tag = s.name ? `stream "${s.name}"` : `streams[${i}]`;
-    for (const [key, integer, max] of [['timeoutMs', false, MAX_TIMER_MS], ['minFrames', true, Infinity]]) {
+    const streamNumbers = [['timeoutMs', false, MAX_TIMER_MS], ['minFrames', true, Infinity], ['requestDelayMs', false, MAX_TIMER_MS]];
+    for (const [key, integer, max] of streamNumbers) {
       const problem = s[key] === undefined ? null : numberProblem(s[key], integer, max);
       if (problem) problems.push(`${tag}: "${key}" ${problem}, got ${JSON.stringify(s[key])}`);
+    }
+    // Frames for client-streaming and bidirectional methods (the method decides at run time).
+    for (const key of ['requests', 'teardown']) {
+      const list = s[key];
+      if (list !== undefined && !(Array.isArray(list) && list.length > 0 && list.every(isObject))) {
+        problems.push(`${tag}: "${key}" must be a non-empty array of messages (JSON objects)`);
+      }
+    }
+    if (s.request !== undefined && s.requests !== undefined) {
+      problems.push(`${tag}: set either "request" or "requests", not both`);
+    }
+    if (s.requestDelayMs !== undefined && !Array.isArray(s.requests)) {
+      problems.push(`${tag}: "requestDelayMs" needs "requests" (the delay goes between their frames)`);
+    } else if (Array.isArray(s.requests) && typeof s.requestDelayMs === 'number') {
+      const sendMs = (s.requests.length - 1) * s.requestDelayMs;
+      const budgetMs = s.timeoutMs || cfg.firstFrameTimeoutMs;
+      if (sendMs >= budgetMs) {
+        problems.push(`${tag}: sending "requests" ${s.requestDelayMs} ms apart takes ${sendMs} ms, not less than the ${budgetMs} ms check budget`);
+      }
     }
     for (const field of REQUIRED_STREAM_FIELDS) {
       if (!s[field]) problems.push(`${tag}: missing required field "${field}"`);
@@ -106,7 +128,7 @@ function loadConfig(configPath, env = process.env) {
     }
     if (s.freshness !== undefined) {
       const f = s.freshness;
-      if (!f || typeof f !== 'object' || Array.isArray(f)) {
+      if (!isObject(f)) {
         problems.push(`${tag}: "freshness" must be an object like { "field": "ts", "maxAgeSeconds": 10 }`);
       } else {
         if (typeof f.field !== 'string' || !f.field) problems.push(`${tag}: freshness.field must be a non-empty string`);

@@ -1,7 +1,7 @@
 // Copyright 2026 Daniil Romashov
 // SPDX-License-Identifier: Apache-2.0
 //
-// A minimal example service with a server-side streaming RPC, used by
+// A minimal example service with one RPC of each streaming kind, used by
 // streams.example.json. Replace with your own proto(s) to monitor real streams.
 
 syntax = "proto3";
@@ -11,6 +11,13 @@ package example.v1;
 service PriceService {
   // Server-side stream: the server pushes PriceTick messages over time.
   rpc PriceStream(PriceRequest) returns (stream PriceTick);
+
+  // Bidirectional stream: the client subscribes to symbols, receives their
+  // ticks, and unsubscribes before it closes the stream.
+  rpc WatchPrices(stream WatchRequest) returns (stream PriceTick);
+
+  // Client-side stream: the client sends ticks, half-closes, gets one summary.
+  rpc RecordTicks(stream PriceTick) returns (TickSummary);
 }
 
 message PriceRequest {
@@ -21,4 +28,14 @@ message PriceTick {
   string symbol = 1;
   double price = 2;
   int64 ts = 3;
+}
+
+message WatchRequest {
+  string action = 1; // "subscribe" or "unsubscribe"
+  repeated string symbols = 2;
+}
+
+message TickSummary {
+  int32 count = 1;
+  int64 ts = 2;
 }

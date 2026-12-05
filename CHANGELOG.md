@@ -3,6 +3,18 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer.
 
+## [Unreleased]
+
+### Added
+- Checks for **bidirectional** and **client-side streaming** RPCs (#1). The method's descriptor
+  picks the call shape; new stream keys `requests` (frames sent after the stream opens),
+  `requestDelayMs` (pause between them) and `teardown` (bidirectional: frames sent before the
+  half-close). Response frames get the existing checks (`minFrames`, first frame, inter-frame gap,
+  `expect`, `freshness`); a client stream's single response is checked with `expect` and
+  `freshness`. Existing server-streaming configs work unchanged.
+- Demo server methods `WatchPrices` (bidirectional) and `RecordTicks` (client stream), checked by
+  `streams.example.json` and the docker-compose demo stack.
+
 ## [1.0.0] - 2026-07-27
 
 First public release.

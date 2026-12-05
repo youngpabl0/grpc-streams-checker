@@ -4,7 +4,8 @@
  *
  * Integration tests: spin up a real in-process gRPC server (the same proto the
  * demo uses) and run checkStream against it, covering every result the checker
- * can produce: ok, timeout, insufficient_frames, validation_failed, stale, error.
+ * can produce: ok, timeout, insufficient_frames, validation_failed, stale, error,
+ * for server-streaming, bidirectional and client-streaming methods.
  */
 'use strict';
 
@@ -55,9 +56,48 @@ function priceStream(call) {
   call.on('error', () => clearInterval(timer));
 }
 
+// Bidirectional: the first symbol of the stream's first message keys a log of
+// everything the server received; "END" marks the client's half-close.
+// "subscribe" starts a frame every 20ms for the first symbol, anything else stops it.
+const watchLog = new Map();
+function watchPrices(call) {
+  let log;
+  let timer;
+  call.on('data', (req) => {
+    if (!log) watchLog.set(req.symbols[0], (log = []));
+    log.push(`${req.action} ${req.symbols.join(',')}`);
+    clearInterval(timer);
+    const [symbol] = req.symbols;
+    if (req.action !== 'subscribe' || symbol === 'SILENT') return;
+    timer = setInterval(() => {
+      call.write(symbol === 'BROKEN' ? { symbol: '' } : { symbol, price: 1, ts: Date.now() });
+    }, 20);
+  });
+  call.on('end', () => {
+    if (log) log.push('END');
+    clearInterval(timer);
+    call.end();
+  });
+  call.on('cancelled', () => clearInterval(timer));
+  call.on('error', () => clearInterval(timer));
+}
+
+// Client stream: counts the ticks and answers on half-close, unless a tick says SILENT.
+function recordTicks(call, callback) {
+  let count = 0;
+  let silent = false;
+  call.on('data', (tick) => {
+    count += 1;
+    silent = silent || tick.symbol === 'SILENT';
+  });
+  call.on('end', () => { if (!silent) callback(null, { count, ts: Date.now() }); });
+}
+
 before(async () => {
   server = new grpc.Server();
-  server.addService(proto.example.v1.PriceService.service, { PriceStream: priceStream });
+  server.addService(proto.example.v1.PriceService.service, {
+    PriceStream: priceStream, WatchPrices: watchPrices, RecordTicks: recordTicks,
+  });
   addr = await new Promise((resolve, reject) => {
     server.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (err, port) => {
       if (err) reject(err); else resolve(`127.0.0.1:${port}`);
@@ -162,4 +202,97 @@ test('freshness field that is not a timestamp -> validation_failed / invalid_tim
   );
   assert.equal(out.result, 'validation_failed');
   assert.equal(out.failedRule, 'invalid_timestamp');
+});
+
+const watchDef = (requests, extra = {}) => ({
+  ...streamDef('', { method: 'WatchPrices', requests }),
+  request: undefined,
+  ...extra,
+});
+const sub = (...symbols) => ({ action: 'subscribe', symbols });
+const unsub = (...symbols) => ({ action: 'unsubscribe', symbols });
+
+test('bidi: subscribe, usual assertions on the frames, then teardown and half-close', async () => {
+  const out = await checkStream(
+    watchDef([sub('BIDI')], {
+      teardown: [unsub('BIDI')],
+      expect: { fields: ['symbol', 'price', 'ts'], match: { symbol: 'BIDI' } },
+      freshness: { field: 'ts', maxAgeSeconds: 10 },
+    }),
+    opts({ minFrames: 3 }),
+  );
+  assert.equal(out.result, 'ok', out.error);
+  assert.equal(out.frames, 3);
+  assert.ok(out.firstFrameMs > 0 && out.maxGapMs > 0);
+  assert.ok(out.dataAgeSeconds !== null);
+  // the check resolves only after the server ended the call, so the log is complete
+  assert.deepEqual(watchLog.get('BIDI'), ['subscribe BIDI', 'unsubscribe BIDI', 'END']);
+});
+
+test('bidi: a follow-up request goes out mid-stream, requestDelayMs after the first', async () => {
+  const started = Date.now();
+  const out = await checkStream(
+    watchDef([sub('FOLLOW'), sub('FOLLOW', 'MORE')], { requestDelayMs: 200, expect: { fields: ['ts'] } }),
+    opts(),
+  );
+  assert.equal(out.result, 'ok', out.error);
+  assert.ok(Date.now() - started >= 200, 'the check waits for every request frame');
+  assert.ok(out.frames > 1, 'frames that arrive meanwhile are counted and validated');
+  assert.deepEqual(watchLog.get('FOLLOW'), ['subscribe FOLLOW', 'subscribe FOLLOW,MORE', 'END']);
+});
+
+test('bidi: "request" alone is sent as the single frame', async () => {
+  const out = await checkStream(
+    { ...streamDef('', { method: 'WatchPrices' }), request: sub('SINGLE') },
+    opts(),
+  );
+  assert.equal(out.result, 'ok', out.error);
+  assert.deepEqual(watchLog.get('SINGLE'), ['subscribe SINGLE', 'END']);
+});
+
+test('bidi: server never answers -> timeout, and the teardown frames still go out', async () => {
+  const out = await checkStream(watchDef([sub('SILENT')], { teardown: [unsub('SILENT')] }), opts({ timeoutMs: 300 }));
+  assert.equal(out.result, 'timeout');
+  assert.equal(out.frames, 0);
+  assert.deepEqual(watchLog.get('SILENT'), ['subscribe SILENT', 'unsubscribe SILENT', 'END']);
+});
+
+test('bidi: wrong payload -> validation_failed', async () => {
+  const out = await checkStream(watchDef([sub('BROKEN')], { expect: { fields: ['symbol'] } }), opts());
+  assert.equal(out.result, 'validation_failed');
+  assert.equal(out.failedRule, 'missing_field');
+});
+
+const recordDef = (requests, extra = {}) => watchDef(requests, { method: 'RecordTicks', ...extra });
+const tick = (symbol) => ({ symbol, price: 1, ts: Date.now() });
+
+test('client stream: sends every frame, half-closes, validates the one response', async () => {
+  const out = await checkStream(
+    recordDef([tick('A'), tick('B'), tick('C')], { requestDelayMs: 20, expect: { fields: ['ts'], match: { count: 3 } } }),
+    opts({ minFrames: 3 }), // one response: minFrames does not apply
+  );
+  assert.equal(out.result, 'ok', out.error);
+  assert.equal(out.frames, 1);
+  assert.ok(out.firstFrameMs >= 40, `firstFrameMs=${out.firstFrameMs}`);
+});
+
+test('client stream: wrong payload -> validation_failed', async () => {
+  const out = await checkStream(recordDef([tick('A')], { expect: { match: { count: 5 } } }), opts());
+  assert.equal(out.result, 'validation_failed');
+  assert.equal(out.failedRule, 'mismatch');
+});
+
+test('client stream: server never answers -> timeout', async () => {
+  const out = await checkStream(recordDef([tick('SILENT')]), opts({ timeoutMs: 300 }));
+  assert.equal(out.result, 'timeout');
+  assert.equal(out.frames, 0);
+});
+
+test('"requests" on a server-streaming method and "teardown" on a client stream -> error', async () => {
+  const server = await checkStream({ ...streamDef('OK'), request: undefined, requests: [{ symbol: 'OK' }] }, opts());
+  assert.equal(server.result, 'error');
+  assert.match(server.error, /"requests" needs a client-streaming or bidirectional method/);
+  const client = await checkStream(recordDef([tick('A')], { teardown: [tick('B')] }), opts());
+  assert.equal(client.result, 'error');
+  assert.match(client.error, /"teardown" needs a bidirectional method/);
 });

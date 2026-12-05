@@ -5,7 +5,9 @@
  *
  * Tiny demo gRPC server so you can try the checker end-to-end:
  *
- *   node examples/demo-server.js          # serves PriceStream on :50051
+ *   node examples/demo-server.js          # serves PriceService on :50051: PriceStream
+ *                                         # (server stream), WatchPrices (bidirectional),
+ *                                         # RecordTicks (client stream)
  *   cp streams.example.json streams.json
  *   node src/index.js --once              # all checks should pass
  *
@@ -65,16 +67,17 @@ function currentMode() {
   return 'normal';
 }
 
-function priceStream(call) {
-  const symbol = call.request.symbol || 'BTCUSD';
+// Write ticks into `call` in the mode in force; nextSymbol() names each tick.
+// Returns a function that stops the ticks.
+function pushTicks(call, nextSymbol) {
   const mode = currentMode();
-  if (mode === 'silent') return; // stream stays open, no frames: the failure uptime checks miss
+  if (mode === 'silent') return () => {}; // stream stays open, no frames: the failure uptime checks miss
 
   if (mode === 'error') {
     const name = errorCode || 'UNAVAILABLE';
     const code = grpc.status[name] !== undefined ? grpc.status[name] : grpc.status.UNAVAILABLE;
     call.emit('error', { code, details: `demo server: ${name}` });
-    return;
+    return () => {};
   }
 
   // In --cycle mode the "slow" phase has its own pace; otherwise --slow sets it.
@@ -82,6 +85,7 @@ function priceStream(call) {
   let timer;
   const next = () => {
     timer = setTimeout(() => {
+      const symbol = nextSymbol();
       if (mode === 'broken') {
         call.write({ symbol: '', price: 0, ts: 0 }); // fails "fields" validation
       } else if (mode === 'stale') {
@@ -94,13 +98,42 @@ function priceStream(call) {
     }, baseDelay + Math.random() * jitterMs);
   };
   next();
+  return () => clearTimeout(timer);
+}
 
-  call.on('cancelled', () => clearTimeout(timer));
-  call.on('error', () => clearTimeout(timer));
+function priceStream(call) {
+  const stop = pushTicks(call, () => call.request.symbol || 'BTCUSD');
+  call.on('cancelled', stop);
+  call.on('error', stop);
+}
+
+// {"action": "subscribe", "symbols": [...]} starts ticks for those symbols (in
+// turn), any other action stops them; the server ends the stream when the client
+// half-closes.
+function watchPrices(call) {
+  let stop = () => {};
+  call.on('data', (req) => {
+    stop();
+    const symbols = req.symbols.length ? req.symbols : ['BTCUSD'];
+    let i = 0;
+    if (req.action === 'subscribe') stop = pushTicks(call, () => symbols[i++ % symbols.length]);
+  });
+  call.on('end', () => { stop(); call.end(); });
+  call.on('cancelled', () => stop());
+  call.on('error', () => stop());
+}
+
+// Counts the ticks the client sends and answers once the client half-closes.
+function recordTicks(call, callback) {
+  let count = 0;
+  call.on('data', () => { count += 1; });
+  call.on('end', () => callback(null, { count, ts: Date.now() }));
 }
 
 const server = new grpc.Server();
-server.addService(proto.example.v1.PriceService.service, { PriceStream: priceStream });
+server.addService(proto.example.v1.PriceService.service, {
+  PriceStream: priceStream, WatchPrices: watchPrices, RecordTicks: recordTicks,
+});
 if (reflection) {
   // required lazily: @grpc/reflection is a dev dependency, only this flag needs it
   const { ReflectionService } = require('@grpc/reflection');
