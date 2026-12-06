@@ -39,7 +39,8 @@ For every stream in your config, on every run, the checker:
 
 1. **loads the `.proto` at runtime** (no codegen, no stale stubs: add a stream by pointing at a file);
    or, with `"reflection": true`, **fetches the schema from the server** through gRPC server reflection;
-2. **opens the streaming RPC** as a real client (TLS or plaintext, optional auth metadata); a
+2. **opens the streaming RPC** as a real client (TLS or plaintext, optional auth metadata), natively
+   or [over grpc-web](#grpc-web-checks) like a browser; a
    [bidirectional or client-side stream](#bidirectional-and-client-streaming-checks) also gets the
    request frames you configure;
 3. **collects `minFrames` frames** (default 1; set 3â€“5 to verify *sustained* flow, not just a first burp)
@@ -91,8 +92,9 @@ node examples/demo-server.js --error=UNAVAILABLE # stream fails with a status â†
 
 ## Demo stack (one command)
 
-The whole picture with Docker only: demo gRPC servers in several states, the checker, Prometheus
-with the bundled alert rules, and Grafana with the bundled dashboard already provisioned.
+The whole picture with Docker only: demo gRPC servers in several states, an Envoy grpc-web proxy,
+the checker, Prometheus with the bundled alert rules, and Grafana with the bundled dashboard
+already provisioned.
 
 ```bash
 cd deploy/docker-compose
@@ -105,7 +107,8 @@ docker compose up --build
 | Prometheus, alert rules | <http://localhost:9090/alerts> |
 | Checker metrics | <http://localhost:4777/metrics> |
 
-The stack checks seven streams: three healthy (one of them bidirectional), one slow (big inter-frame gaps, the occasional
+The stack checks eight streams: four healthy (one of them bidirectional, one over grpc-web through
+Envoy), one slow (big inter-frame gaps, the occasional
 `insufficient_frames`), one with empty payloads (`validation_failed`), one that opens and never
 sends a frame (`timeout`), and one flaky server that cycles through normal, slow, broken, silent
 and `UNAVAILABLE` every 3 minutes, so failures and recoveries show up on the graphs. Stop it with
@@ -144,6 +147,7 @@ the variable at the top).
       // "requests": [{...}, {...}],       // instead of "request": frames for a bidirectional or client stream
       // "requestDelayMs": 500,            // pause between the "requests" frames
       // "teardown": [{...}],              // bidirectional: frames sent before the half-close
+      // "transport": "grpc-web",          // call through a grpc-web proxy over HTTP (default "grpc")
       "minFrames": 3,                      // per-stream override
       "timeoutMs": 10000,                  // per-stream override
       "addr": "other-host:443",            // per-stream override
@@ -216,6 +220,51 @@ Try it: the demo server also serves `WatchPrices` (bidirectional: subscribe, tic
 `RecordTicks` (client stream: send ticks, get a count), and `streams.example.json` checks both
 (`price_watch`, `tick_recorder`).
 
+### grpc-web checks
+
+Browsers cannot speak native gRPC, so web clients call streams over
+[grpc-web](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md) through a proxy, usually
+Envoy with the `grpc_web` filter. That proxy is one more hop where a stream can break while the
+backend is fine: a missing route, a route timeout that cuts long streams, a filter that buffers
+frames. A native check against the backend does not see it. A stream with
+`"transport": "grpc-web"` takes the browser's path instead:
+
+```json
+{
+  "name": "btc_quotes_web",
+  "addr": "envoy:8080",
+  "transport": "grpc-web",
+  "tls": false,
+  "proto": "examples/price.proto",
+  "package": "example.v1",
+  "service": "PriceService",
+  "method": "PriceStream",
+  "request": { "symbol": "BTCUSD" },
+  "expect": { "fields": ["symbol", "price", "ts"] }
+}
+```
+
+- The checker POSTs the request to `http(s)://<addr>/<package>.<service>/<method>` with
+  `content-type: application/grpc-web+proto` (binary framing) and reads the response frames as they
+  arrive. `addr` is the proxy's host and port; `tls` (per stream or top level) picks `https` (`true`,
+  the default) or `http` (`false`). `auth` goes out as HTTP headers, the call deadline as
+  `grpc-timeout`.
+- Every assertion works as on a native stream: `minFrames`, time to first frame, the largest
+  inter-frame gap, `expect`, `freshness`, and the same results and metrics. The status comes from
+  the trailers frame (or the headers of a trailers-only response); a non-zero status gives
+  `result="error"` with its code. An HTTP error from the proxy maps to a gRPC code as gRPC maps it
+  (502, 503, 504 and 429 to `UNAVAILABLE`, 401 to `UNAUTHENTICATED`, 403 to `PERMISSION_DENIED`,
+  404 to `UNIMPLEMENTED`, 400 to `INTERNAL`, others to `UNKNOWN`); a connection failure is
+  `UNAVAILABLE`.
+- Not supported: client-side streaming and bidirectional calls (grpc-web has none), so `requests`
+  and `teardown` with grpc-web stop the checker at startup and such a method ends the check with
+  `result="error"`; server reflection (it is a bidirectional call), so a grpc-web stream needs a
+  `proto` file; the text format `application/grpc-web-text` and compressed frames.
+
+The [demo stack](#demo-stack-one-command) runs Envoy
+([`deploy/docker-compose/envoy.yaml`](deploy/docker-compose/envoy.yaml)) in front of the healthy
+demo server and checks `btc_quotes_web` through it.
+
 ### Data freshness
 
 A stream can stay open, deliver frames on time and pass payload validation while serving data that
@@ -271,7 +320,8 @@ a stream can drop `proto` and ask the server for its schema instead:
 - If the server has no reflection service the check ends with `result="error"`, `code="UNIMPLEMENTED"`
   and a message naming both API versions it tried; a service the server does not know ends with
   `result="error"` and the service name in the message.
-- Set either `proto` or `"reflection": true` on a stream, not both.
+- Set either `proto` or `"reflection": true` on a stream, not both. Reflection needs native gRPC:
+  a [grpc-web](#grpc-web-checks) stream needs `proto`.
 
 Try it against the demo server:
 

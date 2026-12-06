@@ -11,6 +11,9 @@ const { UNITS } = require('./freshness');
 // `proto` is required unless the stream resolves its schema through server reflection.
 const REQUIRED_STREAM_FIELDS = ['name', 'package', 'service', 'method'];
 
+// "grpc" (default) calls the server natively; "grpc-web" goes through a grpc-web proxy over HTTP.
+const TRANSPORTS = ['grpc', 'grpc-web'];
+
 // Node runs a timer with a longer delay after 1 ms, so larger values are rejected too.
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
@@ -125,6 +128,19 @@ function loadConfig(configPath, env = process.env) {
     }
     if (s.reflection === true && s.proto) {
       problems.push(`${tag}: set either "proto" or "reflection": true, not both`);
+    }
+    if (s.transport !== undefined && !TRANSPORTS.includes(s.transport)) {
+      problems.push(`${tag}: "transport" must be one of ${TRANSPORTS.join(', ')}, got ${JSON.stringify(s.transport)}`);
+    }
+    if (s.transport === 'grpc-web') {
+      // Browsers cannot stream requests, so grpc-web has server-streaming calls only;
+      // server reflection is a bidirectional call and needs native gRPC.
+      for (const key of ['requests', 'teardown']) {
+        if (s[key] !== undefined) problems.push(`${tag}: "${key}" cannot be used with "transport": "grpc-web" (server-streaming calls only)`);
+      }
+      if (s.reflection === true) {
+        problems.push(`${tag}: "transport": "grpc-web" needs a "proto" file; server reflection is not available over grpc-web`);
+      }
     }
     if (s.freshness !== undefined) {
       const f = s.freshness;

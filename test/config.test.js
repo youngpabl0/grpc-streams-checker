@@ -138,6 +138,32 @@ test('malformed freshness rules -> each problem named', () => {
   );
 });
 
+test('transport: grpc and grpc-web load, anything else is named', () => {
+  for (const transport of ['grpc', 'grpc-web']) {
+    const cfg = loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, transport }] }), {});
+    assert.equal(cfg.streams[0].transport, transport);
+  }
+  assert.throws(
+    () => loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, transport: 'grpcweb' }] }), {}),
+    /stream "s1": "transport" must be one of grpc, grpc-web, got "grpcweb"/,
+  );
+});
+
+test('grpc-web: requests, teardown and reflection -> each problem named', () => {
+  const web = { ...validStream, transport: 'grpc-web' };
+  assert.throws(
+    () => loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...web, requests: [{}], teardown: [{}] }] }), {}),
+    (err) => /"requests" cannot be used with "transport": "grpc-web"/.test(err.message)
+      && /"teardown" cannot be used with "transport": "grpc-web"/.test(err.message),
+  );
+  const reflected = { ...web, reflection: true };
+  delete reflected.proto;
+  assert.throws(
+    () => loadConfig(tmpConfig({ addr: 'x:1', streams: [reflected] }), {}),
+    /"transport": "grpc-web" needs a "proto" file; server reflection is not available over grpc-web/,
+  );
+});
+
 test('requests, requestDelayMs and teardown load when well-formed', () => {
   const s = {
     ...validStream,

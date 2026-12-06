@@ -36,6 +36,18 @@
       "expect": { "fields": ["symbol", "price", "ts"], "match": { "symbol": "BTCUSD" } }
     },
     {
+      "name": "btc_quotes_web",
+      "addr": "envoy:8080",
+      "transport": "grpc-web",
+      "proto": "examples/price.proto",
+      "package": "example.v1",
+      "service": "PriceService",
+      "method": "PriceStream",
+      "request": { "symbol": "BTCUSD" },
+      "expect": { "fields": ["symbol", "price", "ts"], "match": { "symbol": "BTCUSD" } },
+      "freshness": { "field": "ts", "maxAgeSeconds": 10 }
+    },
+    {
       "name": "slow_quotes",
       "addr": "demo-slow:50051",
       "proto": "examples/price.proto",

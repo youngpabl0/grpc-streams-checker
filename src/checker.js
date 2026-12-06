@@ -11,6 +11,7 @@ const { buildMetadata } = require('./auth');
 const { validateFrame, dig } = require('./validate');
 const { LOADER_OPTS, resolveViaReflection } = require('./reflection');
 const { checkFreshness } = require('./freshness');
+const { serverStreamCall } = require('./grpcweb');
 
 // Proto definitions are parsed once per (proto, includeDirs) and cached across checks.
 const packageCache = new Map();
@@ -95,6 +96,10 @@ async function loadService(streamDef, ctx) {
  * The schema comes from `streamDef.proto` or, with `streamDef.reflection`,
  * from the server reflection API of the target (cached per address).
  *
+ * With `streamDef.transport` "grpc-web" a server-streaming call goes over
+ * grpc-web (HTTP, `application/grpc-web+proto`) like a browser client's,
+ * with the same assertions.
+ *
  * @param {object} streamDef stream definition from config
  * @param {object} opts { addr, tls, timeoutMs, minFrames, auth, includeDirs }
  * @return {Promise<{
@@ -128,7 +133,7 @@ function checkStream(streamDef, opts) {
 }
 
 function runStream(ServiceCtor, streamDef, ctx) {
-  const { target, creds, opts } = ctx;
+  const { target, useTls, creds, opts } = ctx;
   return new Promise((resolvePromise) => {
     const method = ServiceCtor.service[streamDef.method]
       || Object.values(ServiceCtor.service).find((m) => m.originalName === streamDef.method) || {};
@@ -136,7 +141,8 @@ function runStream(ServiceCtor, streamDef, ctx) {
     const bidi = clientStream && Boolean(method.responseStream);
     const requests = clientStream ? streamDef.requests || [streamDef.request || {}] : [];
     const minFrames = clientStream && !bidi ? 1 : streamDef.minFrames || opts.minFrames || 1;
-    const clientInstance = new ServiceCtor(target, creds);
+    const grpcWeb = streamDef.transport === 'grpc-web';
+    const clientInstance = grpcWeb ? null : new ServiceCtor(target, creds);
 
     const startedNs = process.hrtime.bigint();
     let lastFrameNs = startedNs;
@@ -157,7 +163,7 @@ function runStream(ServiceCtor, streamDef, ctx) {
       clearTimeout(sendTimer);
       const close = () => {
         try { if (call) call.cancel(); } catch { /* ignore */ }
-        try { clientInstance.close(); } catch { /* ignore */ }
+        try { if (clientInstance) clientInstance.close(); } catch { /* ignore */ }
         resolvePromise(out);
       };
       if (!bidi || !call || closed) return close();
@@ -225,6 +231,12 @@ function runStream(ServiceCtor, streamDef, ctx) {
     }, opts.timeoutMs);
 
     try {
+      if (grpcWeb && clientStream) {
+        throw new Error(`grpc-web has no client-streaming or bidirectional calls; ${streamDef.method} is ${bidi ? 'bidirectional' : 'client-streaming'}`);
+      }
+      if (grpcWeb && !method.path) {
+        throw new Error(`method "${streamDef.method}" not found in ${streamDef.package}.${streamDef.service}`);
+      }
       if (!clientStream && streamDef.requests) {
         throw new Error(`"requests" needs a client-streaming or bidirectional method; ${streamDef.method} takes one "request"`);
       }
@@ -234,7 +246,8 @@ function runStream(ServiceCtor, streamDef, ctx) {
       const metadata = buildMetadata(opts.auth);
       // deadline caps the call at the gRPC layer too, not only our timer
       const options = { deadline: new Date(Date.now() + opts.timeoutMs + 1000) };
-      if (!clientStream) call = clientInstance[streamDef.method](streamDef.request || {}, metadata, options);
+      if (grpcWeb) call = serverStreamCall(target, useTls, method, streamDef.request || {}, metadata, opts.timeoutMs + 1000);
+      else if (!clientStream) call = clientInstance[streamDef.method](streamDef.request || {}, metadata, options);
       else if (bidi) call = clientInstance[streamDef.method](metadata, options);
       else call = clientInstance[streamDef.method](metadata, options, (err, res) => (err ? onError(err) : onFrame(res)));
     } catch (err) {

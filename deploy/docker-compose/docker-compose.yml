@@ -1,9 +1,9 @@
 # Copyright 2026 Daniil Romashov
 # SPDX-License-Identifier: Apache-2.0
 #
-# One-command demo stack: demo gRPC servers in several failure modes, the
-# checker, Prometheus with the repository's alert rules, and Grafana with the
-# bundled dashboard already provisioned.
+# One-command demo stack: demo gRPC servers in several failure modes, an
+# Envoy grpc-web proxy, the checker, Prometheus with the repository's alert
+# rules, and Grafana with the bundled dashboard already provisioned.
 #
 #   cd deploy/docker-compose
 #   docker compose up --build
@@ -11,6 +11,7 @@
 #   Grafana     http://localhost:3000   (anonymous viewer; admin / admin to edit)
 #   Prometheus  http://localhost:9090   (Alerts tab shows the bundled rules)
 #   Checker     http://localhost:4777/metrics
+#   Envoy       http://localhost:8080   (grpc-web in front of demo-healthy)
 #
 #   docker compose down -v   # stop and remove everything
 
@@ -36,7 +37,8 @@ x-demo-server: &demo-server
     retries: 3
 
 services:
-  # Frames every 200 to 500 ms: always passes (btc_quotes, eth_quotes).
+  # Frames every 200 to 500 ms: always passes (btc_quotes, eth_quotes, btc_watch,
+  # and btc_quotes_web through Envoy).
   demo-healthy:
     <<: *demo-server
     command: ["node", "examples/demo-server.js", "--jitter=300"]
@@ -63,6 +65,18 @@ services:
     <<: *demo-server
     command: ["node", "examples/demo-server.js", "--silent"]
 
+  # grpc-web over HTTP/1.1 on :8080 (Envoy grpc_web filter), native gRPC to
+  # demo-healthy: the path a browser client takes (btc_quotes_web).
+  envoy:
+    image: envoyproxy/envoy:v1.40.2
+    restart: unless-stopped
+    volumes:
+      - ./envoy.yaml:/etc/envoy/envoy.yaml:ro
+    ports:
+      - "8080:8080"
+    depends_on:
+      - demo-healthy
+
   checker:
     build:
       context: ../..
@@ -81,6 +95,7 @@ services:
       - demo-flaky
       - demo-broken
       - demo-silent
+      - envoy
 
   prometheus:
     image: prom/prometheus:v3.16.0
