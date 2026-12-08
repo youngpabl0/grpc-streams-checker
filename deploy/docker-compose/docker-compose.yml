@@ -65,6 +65,12 @@ services:
     <<: *demo-server
     command: ["node", "examples/demo-server.js", "--silent"]
 
+  # Frames arrive on time with valid payloads, but every one repeats a cached
+  # tick stamped a minute before the server started: stale (freshness rule).
+  demo-stale:
+    <<: *demo-server
+    command: ["node", "examples/demo-server.js", "--stale"]
+
   # grpc-web over HTTP/1.1 on :8080 (Envoy grpc_web filter), native gRPC to
   # demo-healthy: the path a browser client takes (btc_quotes_web).
   envoy:
@@ -95,6 +101,7 @@ services:
       - demo-flaky
       - demo-broken
       - demo-silent
+      - demo-stale
       - envoy
 
   prometheus:

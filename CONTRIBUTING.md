@@ -10,7 +10,7 @@ Layout, commands and code conventions for humans and AI coding agents: [AGENTS.m
 git clone https://github.com/youngpabl0/grpc-streams-checker.git
 cd grpc-streams-checker
 npm ci
-npm test        # 30+ unit & integration tests, ~1s (node:test, no extra deps)
+npm test        # unit and integration tests, a few seconds (node:test, no extra deps)
 npm run lint
 ```
 

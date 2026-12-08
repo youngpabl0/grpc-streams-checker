@@ -3,7 +3,8 @@
 //
 // Test fixture: a streaming service whose message lives in an imported file,
 // which itself imports a well-known type. Exercises transitive descriptor
-// resolution over server reflection and timestamp parsing for freshness.
+// resolution over server reflection and timestamp parsing for freshness. The
+// unary method Now checks that both transports refuse a unary method.
 
 syntax = "proto3";
 
@@ -13,4 +14,6 @@ import "common/clock_types.proto";
 
 service ClockService {
   rpc Ticks(TickRequest) returns (stream Tick);
+
+  rpc Now(TickRequest) returns (Tick);
 }

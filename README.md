@@ -55,9 +55,10 @@ One bad stream never fails the run; every failure mode gets its own result label
 
 ## What it looks like
 
-The bundled Grafana dashboard, captured from the [demo stack](#demo-stack-one-command) after about
-half an hour: two healthy streams, a slow one, one with invalid payloads, one that never sends a
-frame, and a flaky one that fails and recovers in turn. Every panel is built on the checker's own
+The bundled Grafana dashboard, captured from the [demo stack](#demo-stack-one-command): nine
+streams, four of them healthy (two server streams, a bidirectional one and one over grpc-web through
+Envoy), a slow one, one with invalid payloads, one that never sends a frame, one that serves stale
+data, and a flaky one that fails and recovers in turn. Every panel is built on the checker's own
 metrics; the dashboard ships in
 [`deploy/grafana/`](deploy/grafana/grpc-streams-checker-dashboard.json).
 
@@ -107,11 +108,13 @@ docker compose up --build
 | Prometheus, alert rules | <http://localhost:9090/alerts> |
 | Checker metrics | <http://localhost:4777/metrics> |
 
-The stack checks eight streams: four healthy (one of them bidirectional, one over grpc-web through
-Envoy), one slow (big inter-frame gaps, the occasional
-`insufficient_frames`), one with empty payloads (`validation_failed`), one that opens and never
-sends a frame (`timeout`), and one flaky server that cycles through normal, slow, broken, silent
-and `UNAVAILABLE` every 3 minutes, so failures and recoveries show up on the graphs. Stop it with
+The stack checks nine streams: four healthy (`btc_quotes` and `eth_quotes`, the bidirectional
+`btc_watch`, and `btc_quotes_web` over grpc-web through Envoy), one slow (`slow_quotes`: big
+inter-frame gaps, the occasional `insufficient_frames`), one with empty payloads (`broken_quotes`:
+`validation_failed`), one that opens and never sends a frame (`silent_quotes`: `timeout`), one that
+keeps re-sending one cached, ever older tick (`stale_quotes`: `stale` under a 10-second freshness
+rule), and one flaky server (`flaky_quotes`) that cycles through normal, slow, broken, silent and
+`UNAVAILABLE` every 3 minutes, so failures and recoveries show up on the graphs. Stop it with
 `docker compose down -v`.
 
 The dashboard JSON lives in
@@ -143,6 +146,7 @@ the variable at the top).
       "package": "example.v1",
       "service": "PriceService",
       "method": "PriceStream",             // any streaming RPC: server-side, bidirectional, client-side
+                                           // (a unary method ends the check with result: error)
       "request": { "symbol": "BTCUSD" },   // request message for the call
       // "requests": [{...}, {...}],       // instead of "request": frames for a bidirectional or client stream
       // "requestDelayMs": 500,            // pause between the "requests" frames
@@ -284,7 +288,9 @@ the checker's clock:
 - A missing or unparsable timestamp ends it with `result="validation_failed"` and
   `rule="invalid_timestamp"`.
 - `grpc_stream_data_age_seconds` reports the largest data age seen in the last check, so you can
-  graph how far behind a stream is even while it is still under the limit.
+  graph how far behind a stream is even while it is still under the limit. A check that measures no
+  data age (no frame, or a frame that failed `expect` first) removes the series until the next
+  check that measures one.
 - The age is measured against the checker's clock: keep NTP running on both sides and leave a few
   seconds of slack in `maxAgeSeconds`. A timestamp slightly in the future gives a negative age and
   passes.
@@ -374,13 +380,12 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 | `grpc_stream_up` | gauge | 1 = last check passed (frames arrived **and** payloads valid) |
 | `grpc_stream_check_total{result}` | counter | checks by outcome: `ok`/`timeout`/`insufficient_frames`/`validation_failed`/`stale`/`error` |
 | `grpc_stream_error_total{code}` | counter | failures by gRPC status code (`UNAVAILABLE`, `DEADLINE_EXCEEDED`, …) |
-| `grpc_stream_first_frame_ms` | gauge | time to first frame, last check |
-| `grpc_stream_first_frame_duration_seconds` | histogram | same, for percentiles over time |
-| `grpc_stream_max_inter_frame_ms` | gauge | worst gap between frames within a check (sustained-flow health) |
+| `grpc_stream_first_frame_duration_seconds` | histogram | time to first frame of every check that got a frame (percentiles over time) |
+| `grpc_stream_max_inter_frame_ms` | gauge | worst gap between frames within the last check (sustained-flow health); absent after a check with fewer than two frames |
 | `grpc_stream_frames_last_check` | gauge | frames received in the last check |
 | `grpc_stream_frames_total` | counter | frames received, ever |
 | `grpc_stream_validation_fail_total{rule}` | counter | payload failures: `missing_field`/`mismatch`/`invalid_timestamp` |
-| `grpc_stream_data_age_seconds` | gauge | largest age of the data in the frames of the last check (streams with a `freshness` rule) |
+| `grpc_stream_data_age_seconds` | gauge | largest age of the data in the frames of the last check (streams with a `freshness` rule); absent after a check that measured no data age |
 | `grpc_stream_last_success_timestamp_seconds` | gauge | when this stream last fully passed |
 | `grpc_stream_last_run_timestamp_seconds` | gauge | when the checker last completed a run |
 

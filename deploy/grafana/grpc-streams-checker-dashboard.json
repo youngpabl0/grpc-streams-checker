@@ -1,7 +1,7 @@
 {
   "title": "gRPC streams checker",
   "uid": "grpc-streams-checker",
-  "description": "Synthetic checks of gRPC server-side streams: github.com/youngpabl0/grpc-streams-checker",
+  "description": "Synthetic checks of gRPC streams: github.com/youngpabl0/grpc-streams-checker",
   "tags": [
     "grpc",
     "synthetic-monitoring",
@@ -766,6 +766,21 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "stale"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "error"
             },
             "properties": [
@@ -1081,7 +1096,7 @@
       "id": 14,
       "type": "timeseries",
       "title": "Max inter-frame gap",
-      "description": "Largest gap between consecutive frames within the last check. The GrpcStreamStuttering alert fires above 5 s.",
+      "description": "Largest gap between consecutive frames within the last check. The GrpcStreamStuttering alert fires above 5 s. The series is absent while a check gets fewer than two frames.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1156,6 +1171,72 @@
       }
     },
     {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Data age",
+      "description": "Largest age of the data in the frames of the last check (now minus the frame timestamp), for streams with a freshness rule; result stale above the stream's maxAgeSeconds. The series is absent while a check gets no frame to measure. Log scale.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 35,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (stream) (grpc_stream_data_age_seconds{stream=~\"$stream\"})",
+          "legendFormat": "{{stream}}",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "gradientMode": "opacity",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "lineInterpolation": "stepAfter",
+            "scaleDistribution": {
+              "type": "log",
+              "log": 10
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "id": 15,
       "type": "timeseries",
       "title": "Frames per check",
@@ -1165,8 +1246,8 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 35,
+        "x": 0,
+        "y": 43,
         "w": 12,
         "h": 8
       },
@@ -1228,7 +1309,7 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 43,
         "w": 12,
         "h": 8
@@ -1317,10 +1398,10 @@
         "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 43,
-        "w": 12,
-        "h": 8
+        "x": 0,
+        "y": 51,
+        "w": 24,
+        "h": 10
       },
       "targets": [
         {

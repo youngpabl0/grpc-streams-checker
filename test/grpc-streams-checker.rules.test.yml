@@ -86,3 +86,95 @@ tests:
                 The checker has not completed a run in 2 minutes, or its
                 metrics are gone (process dead or scrape failing). Dead
                 monitoring masquerades as healthy streams; treat as critical.
+
+  # Time to first frame from the histogram: every check of "slow" takes
+  # between 2s and 5s, every check of "fast" under 100ms. Only "slow" fires,
+  # and only after the 5m "for:" window.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="slow", method="PriceStream", addr="x:1", dc="dev", le="0.05"}'
+        values: '0x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="slow", method="PriceStream", addr="x:1", dc="dev", le="0.1"}'
+        values: '0x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="slow", method="PriceStream", addr="x:1", dc="dev", le="0.25"}'
+        values: '0x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="slow", method="PriceStream", addr="x:1", dc="dev", le="0.5"}'
+        values: '0x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="slow", method="PriceStream", addr="x:1", dc="dev", le="1"}'
+        values: '0x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="slow", method="PriceStream", addr="x:1", dc="dev", le="2"}'
+        values: '0x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="slow", method="PriceStream", addr="x:1", dc="dev", le="5"}'
+        values: '0+2x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="slow", method="PriceStream", addr="x:1", dc="dev", le="10"}'
+        values: '0+2x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="slow", method="PriceStream", addr="x:1", dc="dev", le="+Inf"}'
+        values: '0+2x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="fast", method="PriceStream", addr="x:1", dc="dev", le="0.05"}'
+        values: '0x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="fast", method="PriceStream", addr="x:1", dc="dev", le="0.1"}'
+        values: '0+2x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="fast", method="PriceStream", addr="x:1", dc="dev", le="0.25"}'
+        values: '0+2x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="fast", method="PriceStream", addr="x:1", dc="dev", le="0.5"}'
+        values: '0+2x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="fast", method="PriceStream", addr="x:1", dc="dev", le="1"}'
+        values: '0+2x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="fast", method="PriceStream", addr="x:1", dc="dev", le="2"}'
+        values: '0+2x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="fast", method="PriceStream", addr="x:1", dc="dev", le="5"}'
+        values: '0+2x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="fast", method="PriceStream", addr="x:1", dc="dev", le="10"}'
+        values: '0+2x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="fast", method="PriceStream", addr="x:1", dc="dev", le="+Inf"}'
+        values: '0+2x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GrpcStreamFirstFrameSlow
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: GrpcStreamFirstFrameSlow
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamFirstFrameSlow
+              severity: warning
+              stream: slow
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream slow first frame is slow (p90 4.7s)'
+              description: >-
+                The 90th percentile of time to first frame on slow (dev) over
+                the last 5 minutes has been above 2s for 5 minutes; a degrading
+                backend or upstream feed usually shows up here before the stream
+                stops entirely.
+
+  # Gaps over 5s on two streams. "stuck" keeps stuttering; "down" stutters
+  # for 3 minutes, then its checks get no frames and the gap series is
+  # removed: GrpcStreamDown covers it, the stutter alert must not fire.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_max_inter_frame_ms{stream="stuck", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '8000x15'
+      - series: 'grpc_stream_max_inter_frame_ms{stream="down", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '8000x3 _x12'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GrpcStreamStuttering
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamStuttering
+              severity: warning
+              stream: stuck
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream stuck is stuttering (max gap 8kms)'
+              description: >-
+                The largest gap between consecutive frames within a check on
+                stuck (dev) exceeds 5s. The producer is alive but not keeping
+                up. A check that got fewer than two frames measures no gap and
+                removes the series, so a stream that is down fires
+                GrpcStreamDown, not this alert.

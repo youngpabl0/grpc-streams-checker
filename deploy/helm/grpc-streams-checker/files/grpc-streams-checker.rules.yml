@@ -33,18 +33,23 @@ groups:
 
       # ------------------------------------------------------------------
       # Early warning: the first frame is getting slow before going dark.
+      # Built on the histogram, so one slow check does not page and a
+      # stream with no frames (no observations) does not fire here.
       # ------------------------------------------------------------------
       - alert: GrpcStreamFirstFrameSlow
-        expr: grpc_stream_first_frame_ms > 2000
+        expr: >-
+          histogram_quantile(0.9, sum by (stream, method, addr, dc, le)
+          (rate(grpc_stream_first_frame_duration_seconds_bucket[5m]))) > 2
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: 'gRPC stream {{ $labels.stream }} first frame is slow ({{ $value | humanize }}ms)'
+          summary: 'gRPC stream {{ $labels.stream }} first frame is slow (p90 {{ $value | humanizeDuration }})'
           description: >-
-            Time-to-first-frame on {{ $labels.stream }} ({{ $labels.dc }}) has been
-            above 2s for 5 minutes; a degrading backend or upstream feed usually
-            shows up here before the stream stops entirely.
+            The 90th percentile of time to first frame on {{ $labels.stream }}
+            ({{ $labels.dc }}) over the last 5 minutes has been above 2s for 5
+            minutes; a degrading backend or upstream feed usually shows up here
+            before the stream stops entirely.
 
       # ------------------------------------------------------------------
       # Sustained-flow health: frames arrive, but with growing gaps.
@@ -59,7 +64,9 @@ groups:
           description: >-
             The largest gap between consecutive frames within a check on
             {{ $labels.stream }} ({{ $labels.dc }}) exceeds 5s. The producer is
-            alive but not keeping up.
+            alive but not keeping up. A check that got fewer than two frames
+            measures no gap and removes the series, so a stream that is down
+            fires GrpcStreamDown, not this alert.
 
       # ------------------------------------------------------------------
       # Payloads went bad, usually right after a deploy.

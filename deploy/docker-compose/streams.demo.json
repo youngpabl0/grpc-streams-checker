@@ -86,6 +86,17 @@
       "method": "PriceStream",
       "request": { "symbol": "DOTUSD" },
       "expect": { "fields": ["symbol", "price", "ts"] }
+    },
+    {
+      "name": "stale_quotes",
+      "addr": "demo-stale:50051",
+      "proto": "examples/price.proto",
+      "package": "example.v1",
+      "service": "PriceService",
+      "method": "PriceStream",
+      "request": { "symbol": "LTCUSD" },
+      "expect": { "fields": ["symbol", "price", "ts"] },
+      "freshness": { "field": "ts", "maxAgeSeconds": 10 }
     }
   ]
 }

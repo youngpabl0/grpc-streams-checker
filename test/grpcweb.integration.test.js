@@ -167,3 +167,17 @@ test('grpc-web: a bidirectional or client-streaming method -> error that says wh
   assert.equal(out.result, 'error');
   assert.match(out.error, /grpc-web has no client-streaming or bidirectional calls; WatchPrices is bidirectional/);
 });
+
+test('a unary method -> the same error on grpc-web and on native gRPC', async () => {
+  const fixtures = path.join(__dirname, 'fixtures');
+  const unary = (transport) => ({
+    name: 'unary', proto: path.join(fixtures, 'clock.proto'), package: 'test.v1', service: 'ClockService', method: 'Now', transport,
+  });
+  for (const transport of ['grpc-web', 'grpc']) {
+    const out = await checkStream(unary(transport), opts({ includeDirs: [fixtures] }));
+    assert.equal(out.result, 'error', transport);
+    assert.equal(out.code, null, transport);
+    assert.equal(out.error, 'Now is a unary method; the checker calls streaming methods only', transport);
+  }
+  assert.ok(!seen.some((r) => r.path.endsWith('/Now')), 'no request goes out');
+});

@@ -234,8 +234,11 @@ function runStream(ServiceCtor, streamDef, ctx) {
       if (grpcWeb && clientStream) {
         throw new Error(`grpc-web has no client-streaming or bidirectional calls; ${streamDef.method} is ${bidi ? 'bidirectional' : 'client-streaming'}`);
       }
-      if (grpcWeb && !method.path) {
+      if (!method.path) {
         throw new Error(`method "${streamDef.method}" not found in ${streamDef.package}.${streamDef.service}`);
+      }
+      if (!clientStream && !method.responseStream) {
+        throw new Error(`${streamDef.method} is a unary method; the checker calls streaming methods only`);
       }
       if (!clientStream && streamDef.requests) {
         throw new Error(`"requests" needs a client-streaming or bidirectional method; ${streamDef.method} takes one "request"`);

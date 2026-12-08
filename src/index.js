@@ -45,22 +45,7 @@ async function runOnce(cfg, only) {
         includeDirs: cfg.protoIncludeDirs,
       });
 
-      // outcome
-      metrics.checkTotal.inc({ ...labels, result: out.result });
-      metrics.up.set(labels, out.result === 'ok' ? 1 : 0);
-      if (out.code) metrics.errorTotal.inc({ ...labels, code: out.code });
-      if (out.failedRule) metrics.validationFailTotal.inc({ ...labels, rule: out.failedRule });
-
-      // latency & volume
-      if (out.frames > 0) {
-        metrics.firstFrameMs.set(labels, out.firstFrameMs);
-        metrics.firstFrameSeconds.observe(labels, out.firstFrameMs / 1000);
-        metrics.framesTotal.inc(labels, out.frames);
-      }
-      metrics.framesLastCheck.set(labels, out.frames);
-      if (out.frames > 1) metrics.maxInterFrameMs.set(labels, out.maxGapMs);
-      if (out.dataAgeSeconds != null) metrics.dataAgeSeconds.set(labels, out.dataAgeSeconds);
-      if (out.result === 'ok') metrics.lastSuccess.set(labels, Math.floor(Date.now() / 1000));
+      metrics.recordCheck(labels, out);
 
       const line = {
         stream: s.name,

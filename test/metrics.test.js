@@ -1,0 +1,63 @@
+/*
+ * Copyright 2026 Daniil Romashov
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * recordCheck(): what one check leaves in the registry. The last-value gauges
+ * of a check's measurements must not keep a good value while a stream is down.
+ */
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const metrics = require('../src/metrics');
+
+const labels = { stream: 'm', method: 'PriceStream', addr: 'x:1', dc: 'test' };
+
+const result = (over) => ({
+  result: 'ok', firstFrameMs: 120, maxGapMs: 300, frames: 3, code: null, error: null, failedRule: null, dataAgeSeconds: 0.5, ...over,
+});
+
+async function series(name) {
+  const metric = await metrics.register.getSingleMetric(name).get();
+  return metric.values.filter((v) => v.labels.stream === labels.stream);
+}
+
+test('a passing check sets the gap and data-age gauges', async () => {
+  metrics.recordCheck(labels, result());
+  assert.deepEqual((await series('grpc_stream_max_inter_frame_ms')).map((v) => v.value), [300]);
+  assert.deepEqual((await series('grpc_stream_data_age_seconds')).map((v) => v.value), [0.5]);
+});
+
+test('a check that measured nothing removes the gap and data-age series; counters and histogram keep counting', async () => {
+  metrics.recordCheck(labels, result());
+  metrics.recordCheck(labels, result({
+    result: 'timeout', firstFrameMs: 0, maxGapMs: 0, frames: 0, error: 'no frame', dataAgeSeconds: null,
+  }));
+  assert.deepEqual(await series('grpc_stream_max_inter_frame_ms'), []);
+  assert.deepEqual(await series('grpc_stream_data_age_seconds'), []);
+  assert.deepEqual((await series('grpc_stream_up')).map((v) => v.value), [0]);
+  assert.deepEqual((await series('grpc_stream_frames_last_check')).map((v) => v.value), [0]);
+  assert.ok((await series('grpc_stream_frames_total'))[0].value >= 6);
+  const count = (await series('grpc_stream_first_frame_duration_seconds'))
+    .find((v) => v.metricName === 'grpc_stream_first_frame_duration_seconds_count');
+  assert.ok(count.value >= 2);
+
+  // the next good check brings the series back
+  metrics.recordCheck(labels, result({ maxGapMs: 250, dataAgeSeconds: 1 }));
+  assert.deepEqual((await series('grpc_stream_max_inter_frame_ms')).map((v) => v.value), [250]);
+  assert.deepEqual((await series('grpc_stream_data_age_seconds')).map((v) => v.value), [1]);
+});
+
+test('a failed check reports what it measured itself: the data age of a stale frame, no gap after one frame', async () => {
+  metrics.recordCheck(labels, result());
+  metrics.recordCheck(labels, result({
+    result: 'stale', frames: 1, maxGapMs: 0, error: 'too old', failedRule: null, dataAgeSeconds: 60,
+  }));
+  assert.deepEqual(await series('grpc_stream_max_inter_frame_ms'), []);
+  assert.deepEqual((await series('grpc_stream_data_age_seconds')).map((v) => v.value), [60]);
+});
+
+test('the gauge grpc_stream_first_frame_ms is gone; the histogram replaces it', async () => {
+  assert.equal(metrics.register.getSingleMetric('grpc_stream_first_frame_ms'), undefined);
+  assert.ok(metrics.register.getSingleMetric('grpc_stream_first_frame_duration_seconds'));
+});

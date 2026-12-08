@@ -4,7 +4,7 @@ Instructions for AI coding agents and human contributors. [CONTRIBUTING.md](CONT
 
 ## Layout
 
-- `src/`: the checker. `index.js` is the CLI entry; `checker.js`, `config.js`, `validate.js`, `freshness.js`, `reflection.js`, `auth.js`, `metrics.js`, `logger.js`; `src/proto/` holds the bundled gRPC reflection protos.
+- `src/`: the checker. `index.js` is the CLI entry; `checker.js`, `config.js`, `validate.js`, `freshness.js`, `reflection.js`, `grpcweb.js`, `auth.js`, `metrics.js`, `logger.js`; `src/proto/` holds the bundled gRPC reflection protos.
 - `test/`: `node:test` suites (`*.integration.test.js` start a real in-process gRPC server), proto fixtures in `test/fixtures/`, promtool unit tests of the alert rules in `grpc-streams-checker.rules.test.yml`.
 - `examples/`: `demo-server.js` and `price.proto`; `streams.example.json` in the root is the quick start config.
 - `deploy/helm/grpc-streams-checker/`: the Helm chart; `files/grpc-streams-checker.rules.yml` holds the alert rules.

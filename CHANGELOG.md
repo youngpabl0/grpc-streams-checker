@@ -3,28 +3,137 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer.
 
-## [Unreleased]
+## [2.0.0] - 2026-12-08
+
+### Breaking
+- The gauge `grpc_stream_first_frame_ms` is removed. Use the histogram
+  `grpc_stream_first_frame_duration_seconds` (in seconds), for example
+  `histogram_quantile(0.9, sum by (stream, le) (rate(grpc_stream_first_frame_duration_seconds_bucket[5m])))`.
+  The alert `GrpcStreamFirstFrameSlow` now fires when the 90th percentile of
+  time to first frame over 5 minutes stays above 2 s for 5 minutes.
+- The last-value gauges `grpc_stream_max_inter_frame_ms` and
+  `grpc_stream_data_age_seconds` are no longer left at the last good value.
+  A check that does not measure them (fewer than two frames for the gap, no
+  data age for the age: a timeout, an error, a frame that failed `expect`)
+  removes the stream's series, so it goes absent until a check measures it
+  again. A `stale` check still reports the age it measured.
+- Payload validation has no `empty_frame` rule and no `expect.nonEmpty` key
+  any more (the key is ignored). With the proto-loader defaults a message with
+  fields never decodes to an empty object, so the rule only ever failed
+  messages without fields.
+- `LOG_PRETTY` is removed: logs are always JSON lines. For readable logs pipe
+  them through `npx pino-pretty`.
+- `deploy/kubernetes/` is removed: the Helm chart in
+  `deploy/helm/grpc-streams-checker/` is the only Kubernetes deploy
+  (`helm template ... | kubectl apply -f -` gives plain manifests).
+- The alert rules moved from `alerts/grpc-streams-checker.rules.yml` to
+  `deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`,
+  the only copy.
+- Node.js 22 or later is required (`engines` `>=22`, was `>=18`); the Docker
+  image runs on `node:26-alpine` (was `node:20-alpine`).
+- The Prometheus client library `prom-client` is replaced by its renamed
+  successor `@prometheus-io/client`. All `grpc_stream_*` metrics and the
+  existing default process and Node.js metrics keep their names, and
+  `/metrics` keeps its content type; the default metrics gain
+  `nodejs_eventloop_utilization_histogram` and
+  `nodejs_eventloop_utilization_summary`.
+- Configuration is validated more strictly at startup (exit code 2 with the
+  setting named): `TIMEOUT_MS`, `INTERVAL_SECONDS`, `MIN_FRAMES`, `PORT` and
+  the per-stream `timeoutMs`, `minFrames` and `requestDelayMs` must be positive
+  numbers (whole numbers for `MIN_FRAMES`, `minFrames` and `PORT`) within
+  timer range, and `streams` and `protoIncludeDirs` must be arrays. Such
+  values used to run the checker every millisecond or fail later with a
+  `TypeError`.
+- A unary method ends the check with `result="error"` and the message
+  "<method> is a unary method; the checker calls streaming methods only", on
+  both transports.
+
+### Upgrading from 1.0.0
+1. Run on Node.js 22 or later, or use the image built from the `Dockerfile`.
+2. Replace queries and alerts on `grpc_stream_first_frame_ms` (milliseconds)
+   with `histogram_quantile()` over
+   `grpc_stream_first_frame_duration_seconds_bucket` (seconds).
+3. Panels or alerts on `grpc_stream_max_inter_frame_ms` and
+   `grpc_stream_data_age_seconds` see no series while a stream is down; use
+   `grpc_stream_up` or `GrpcStreamDown` for the outage itself.
+4. Take the alert rules from
+   `deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`
+   (or `prometheusRule.enabled=true` in the Helm chart) instead of `alerts/`.
+5. Deploy to Kubernetes with the Helm chart instead of `deploy/kubernetes/`.
+6. Drop `LOG_PRETTY` and `expect.nonEmpty` from your environment and configs;
+   pipe logs through `npx pino-pretty` if you want readable output.
+7. Start the checker once with your config: a value the stricter validation
+   rejects stops it with exit code 2 and names the setting.
 
 ### Added
-- Checks for **bidirectional** and **client-side streaming** RPCs (#1). The method's descriptor
-  picks the call shape; new stream keys `requests` (frames sent after the stream opens),
-  `requestDelayMs` (pause between them) and `teardown` (bidirectional: frames sent before the
-  half-close). Response frames get the existing checks (`minFrames`, first frame, inter-frame gap,
-  `expect`, `freshness`); a client stream's single response is checked with `expect` and
-  `freshness`. Existing server-streaming configs work unchanged.
-- Demo server methods `WatchPrices` (bidirectional) and `RecordTicks` (client stream), checked by
-  `streams.example.json` and the docker-compose demo stack.
-- **grpc-web** checks: a stream with `"transport": "grpc-web"` is called the way a browser client
-  calls it, over HTTP with `application/grpc-web+proto` framing through a grpc-web proxy (Envoy's
-  `grpc_web` filter), at the stream's `addr`; `tls` picks https or http. All assertions apply
-  (`minFrames`, first frame, inter-frame gap, `expect`, `freshness`); grpc-status comes from the
-  trailers frame or the headers of a trailers-only response, HTTP errors map to gRPC codes as in
-  gRPC's HTTP mapping, `auth` goes out as HTTP headers. Server-streaming methods only and a
-  `proto` file is required: `requests`, `teardown` or `reflection` with grpc-web stop the checker
-  at startup, a bidirectional or client-streaming method ends the check with `result="error"`. No
-  new dependency.
-- Demo stack: an Envoy grpc-web proxy in front of `demo-healthy`, checked by the new stream
-  `btc_quotes_web`.
+- Checks for **bidirectional** and **client-side streaming** RPCs (#1). The
+  method's descriptor picks the call shape; new stream keys `requests` (frames
+  sent after the stream opens), `requestDelayMs` (pause between them) and
+  `teardown` (bidirectional: frames sent before the half-close). Response
+  frames get the existing checks (`minFrames`, first frame, inter-frame gap,
+  `expect`, `freshness`); a client stream's single response is checked with
+  `expect` and `freshness`. A bidirectional check leaves like a real client:
+  teardown frames, a half-close, then the server ends the call (bounded by the
+  call deadline). Existing server-streaming configs work unchanged.
+- **grpc-web** checks: a stream with `"transport": "grpc-web"` is called the
+  way a browser client calls it, over HTTP with `application/grpc-web+proto`
+  framing through a grpc-web proxy (Envoy's `grpc_web` filter), at the
+  stream's `addr`; `tls` picks https or http. All assertions apply
+  (`minFrames`, first frame, inter-frame gap, `expect`, `freshness`);
+  grpc-status comes from the trailers frame or the headers of a trailers-only
+  response, HTTP errors map to gRPC codes as in gRPC's HTTP mapping, `auth`
+  goes out as HTTP headers. Server-streaming methods only and a `proto` file is
+  required: `requests`, `teardown` or `reflection` with grpc-web stop the
+  checker at startup. No new dependency.
+- **Data freshness** check: an optional per-stream rule
+  `{"field": "ts", "maxAgeSeconds": 10}` compares the timestamp inside each
+  frame with the checker's clock (epoch numbers in s, ms, us or ns, RFC 3339
+  strings, `google.protobuf.Timestamp`). A frame older than the limit ends the
+  check with the new result `stale`; a missing or unparsable timestamp gives
+  `validation_failed` with rule `invalid_timestamp`. New gauge
+  `grpc_stream_data_age_seconds` and alert `GrpcStreamDataStale`.
+- **Server reflection**: a stream with `"reflection": true` instead of
+  `proto` fetches its schema from the server over `grpc.reflection.v1`, with a
+  fallback to `grpc.reflection.v1alpha`; descriptors are cached per address and
+  dropped after a check that ends in `error`.
+- **Helm chart** in `deploy/helm/grpc-streams-checker/`: ConfigMaps for the
+  config and the `.proto` files, a Deployment with probes and a hardened
+  securityContext, a Service, and an optional ServiceMonitor and
+  PrometheusRule carrying the bundled alert rules.
+- **Demo stack** in `deploy/docker-compose/`: demo servers in healthy, slow,
+  flaky, broken, silent and stale modes, an Envoy grpc-web proxy, the checker,
+  Prometheus with the bundled alert rules and Grafana with the bundled
+  dashboard, started with one `docker compose up`.
+- **Grafana dashboard** in `deploy/grafana/`, importable as is, with panels
+  for stream status, results (`stale` included), error codes, validation
+  failures, time to first frame, inter-frame gaps, data age, frames per check,
+  last success and firing alerts.
+- Demo server flags `--stale`, `--reflection`, `--error=CODE`, `--cycle`,
+  `--jitter`, `--port`, and the methods `WatchPrices` (bidirectional) and
+  `RecordTicks` (client stream).
+- New README screenshot taken from the demo stack.
+
+### Changed
+- `express` replaced by `node:http` for `/metrics` and `/healthz` (same paths,
+  status codes and content types, 404 elsewhere).
+- Dependencies updated: `@grpc/grpc-js` 1.14, `@grpc/proto-loader` 0.8,
+  `pino` 10; `npm audit` reports no known vulnerabilities.
+- Docker image: Alpine packages upgraded at build time and npm, npx and
+  corepack removed from the final image (the checker runs on node alone).
+- Helm chart 0.2.0 with appVersion 2.0.0.
+
+### Fixed
+- The quick start: `streams.example.json` works on a fresh clone and the test
+  suite runs the quick start, so a broken example fails CI.
+- `GrpcStreamSeriesAbsent` fired on new series instead of vanished ones; it now
+  fires for a stream that reported 10 minutes ago and has no series now.
+- `GrpcStreamsCheckerDead` never fired once the checker was gone; it now uses
+  the last value of the past hour and `absent_over_time`.
+- `grpc_stream_max_inter_frame_ms` and `grpc_stream_data_age_seconds` showed
+  the last good value while a stream was down (see Breaking).
+- A unary method over grpc-web passed or failed depending on how many frames
+  were asked for, while native gRPC failed with "Incorrect arguments passed";
+  both transports now refuse it with the same message (see Breaking).
 
 ## [1.0.0] - 2026-07-27
 

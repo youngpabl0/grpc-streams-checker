@@ -34,13 +34,6 @@ const errorTotal = new client.Counter({
 
 // ---- latency ----------------------------------------------------------------
 
-const firstFrameMs = new client.Gauge({
-  name: 'grpc_stream_first_frame_ms',
-  help: 'Milliseconds until the first frame arrived (last check).',
-  labelNames: ['stream', 'method', 'addr', 'dc'],
-  registers: [register],
-});
-
 const firstFrameSeconds = new client.Histogram({
   name: 'grpc_stream_first_frame_duration_seconds',
   help: 'Time to first frame, as a histogram.',
@@ -102,12 +95,41 @@ const lastRun = new client.Gauge({
   registers: [register],
 });
 
+/**
+ * Record the outcome of one check of one stream.
+ *
+ * The last-value gauges of the check's measurements (largest inter-frame gap,
+ * data age) are set only when this check measured them; otherwise the stream's
+ * series is removed, so a stream that is down goes absent instead of showing
+ * the last good value.
+ *
+ * @param {object} labels { stream, method, addr, dc }
+ * @param {object} out result of checkStream()
+ */
+function recordCheck(labels, out) {
+  checkTotal.inc({ ...labels, result: out.result });
+  up.set(labels, out.result === 'ok' ? 1 : 0);
+  if (out.code) errorTotal.inc({ ...labels, code: out.code });
+  if (out.failedRule) validationFailTotal.inc({ ...labels, rule: out.failedRule });
+
+  if (out.frames > 0) {
+    firstFrameSeconds.observe(labels, out.firstFrameMs / 1000);
+    framesTotal.inc(labels, out.frames);
+  }
+  framesLastCheck.set(labels, out.frames);
+  if (out.frames > 1) maxInterFrameMs.set(labels, out.maxGapMs);
+  else maxInterFrameMs.remove(labels);
+  if (out.dataAgeSeconds != null) dataAgeSeconds.set(labels, out.dataAgeSeconds);
+  else dataAgeSeconds.remove(labels);
+  if (out.result === 'ok') lastSuccess.set(labels, Math.floor(Date.now() / 1000));
+}
+
 module.exports = {
   register,
+  recordCheck,
   up,
   checkTotal,
   errorTotal,
-  firstFrameMs,
   firstFrameSeconds,
   maxInterFrameMs,
   framesLastCheck,
