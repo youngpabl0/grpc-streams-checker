@@ -21,52 +21,65 @@ function onlyFilter() {
   return new Set(arg.slice('--only='.length).split(',').map((s) => s.trim()).filter(Boolean));
 }
 
-let runInFlight = false;
+// One check of one stream: record its metrics and log the outcome.
+async function checkOnce(cfg, s) {
+  const labels = { stream: s.name, method: s.method, addr: s.addr || cfg.addr, dc: cfg.dc };
+  const out = await checkStream(s, {
+    addr: cfg.addr,
+    tls: cfg.tls,
+    timeoutMs: s.timeoutMs || cfg.firstFrameTimeoutMs,
+    minFrames: cfg.minFrames,
+    auth: cfg.auth,
+    includeDirs: cfg.protoIncludeDirs,
+  });
 
-async function runOnce(cfg, only) {
-  // A slow backend must not stack runs on top of each other: if the previous
-  // pass is still going when the interval fires, skip and say so.
-  if (runInFlight) {
-    logger.warn('previous check run still in flight, skipping this tick (interval < slowest check?)');
-    return [];
-  }
-  runInFlight = true;
-  try {
-    const streams = cfg.streams.filter((s) => !only || only.has(s.name));
+  metrics.recordCheck(labels, out);
 
-    const results = await Promise.all(streams.map(async (s) => {
-      const labels = { stream: s.name, method: s.method, addr: s.addr || cfg.addr, dc: cfg.dc };
-      const out = await checkStream(s, {
-        addr: cfg.addr,
-        tls: cfg.tls,
-        timeoutMs: s.timeoutMs || cfg.firstFrameTimeoutMs,
-        minFrames: cfg.minFrames,
-        auth: cfg.auth,
-        includeDirs: cfg.protoIncludeDirs,
-      });
+  const line = {
+    stream: s.name,
+    result: out.result,
+    frames: out.frames,
+    firstFrameMs: Math.round(out.firstFrameMs),
+    maxGapMs: Math.round(out.maxGapMs),
+    dataAgeSeconds: out.dataAgeSeconds != null ? Math.round(out.dataAgeSeconds * 10) / 10 : undefined,
+    code: out.code,
+    error: out.error,
+  };
+  if (out.result === 'ok') logger.info(line, 'stream ok');
+  else logger.warn(line, 'stream check failed');
 
-      metrics.recordCheck(labels, out);
+  metrics.lastRun.set({ addr: cfg.addr, dc: cfg.dc }, Math.floor(Date.now() / 1000));
+  return out;
+}
 
-      const line = {
-        stream: s.name,
-        result: out.result,
-        frames: out.frames,
-        firstFrameMs: Math.round(out.firstFrameMs),
-        maxGapMs: Math.round(out.maxGapMs),
-        dataAgeSeconds: out.dataAgeSeconds != null ? Math.round(out.dataAgeSeconds * 10) / 10 : undefined,
-        code: out.code,
-        error: out.error,
-      };
-      if (out.result === 'ok') logger.info(line, 'stream ok');
-      else logger.warn(line, 'stream check failed');
-      return out;
-    }));
-
-    metrics.lastRun.set({ addr: cfg.addr, dc: cfg.dc }, Math.floor(Date.now() / 1000));
-    return results;
-  } finally {
-    runInFlight = false;
-  }
+/**
+ * Check every stream now and then on its own timer: the stream's
+ * `intervalSeconds`, else `defaultSeconds`. A slow backend must not stack
+ * checks on top of each other: if a stream's previous check is still going
+ * when its timer fires, that stream skips the tick; other streams go on.
+ *
+ * @return {Array} the timers, for clearInterval on shutdown
+ */
+function scheduleStreams(streams, defaultSeconds, check) {
+  return streams.map((s) => {
+    let inFlight = false;
+    const tick = async () => {
+      if (inFlight) {
+        logger.warn({ stream: s.name }, 'previous check of this stream still in flight, skipping this tick (interval < check time?)');
+        return;
+      }
+      inFlight = true;
+      try {
+        await check(s);
+      } catch (err) {
+        logger.error({ stream: s.name, err: err.message }, 'check failed to run');
+      } finally {
+        inFlight = false;
+      }
+    };
+    tick();
+    return setInterval(tick, (s.intervalSeconds || defaultSeconds) * 1000);
+  });
 }
 
 function main() {
@@ -86,9 +99,10 @@ function main() {
     'starting grpc-streams-checker',
   );
   const only = onlyFilter();
+  const streams = cfg.streams.filter((s) => !only || only.has(s.name));
 
   if (process.argv.includes('--once')) {
-    runOnce(cfg, only)
+    Promise.all(streams.map((s) => checkOnce(cfg, s)))
       .then((results) => {
         const failed = results.filter((r) => r.result !== 'ok').length;
         process.exit(failed === 0 ? 0 : 1); // non-zero exit → usable as a CI / cron gate
@@ -119,15 +133,13 @@ function main() {
   });
   httpServer.listen(cfg.port, () => logger.info({ port: cfg.port }, 'metrics server listening on /metrics'));
 
-  const loop = () => runOnce(cfg, only).catch((err) => logger.error({ err: err.message }, 'run failed'));
-  loop();
-  const interval = setInterval(loop, cfg.intervalSeconds * 1000);
+  const timers = scheduleStreams(streams, cfg.intervalSeconds, (s) => checkOnce(cfg, s));
 
   // Graceful shutdown: Kubernetes sends SIGTERM on rollout/eviction; exit
   // promptly instead of hanging until the grace period kills us.
   const shutdown = (signal) => {
     logger.info({ signal }, 'shutting down');
-    clearInterval(interval);
+    timers.forEach(clearInterval);
     httpServer.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 3000).unref(); // belt & braces
   };
@@ -135,4 +147,6 @@ function main() {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-main();
+if (require.main === module) main();
+
+module.exports = { scheduleStreams };

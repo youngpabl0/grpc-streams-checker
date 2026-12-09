@@ -36,7 +36,7 @@
       "service": "PriceService",
       "method": "PriceStream",
       "request": { "symbol": "ETHUSD" },
-      "_override_note": "Per-stream overrides: addr, tls, timeoutMs, minFrames, e.g. \"addr\": \"other-host:443\", \"tls\": true.",
+      "_override_note": "Per-stream overrides: addr, tls, timeoutMs, minFrames, intervalSeconds, e.g. \"addr\": \"other-host:443\", \"tls\": true.",
       "timeoutMs": 10000,
       "expect": { "fields": ["price"], "match": { "symbol": "/^ETH/" } }
     },

@@ -154,6 +154,7 @@ the variable at the top).
       // "transport": "grpc-web",          // call through a grpc-web proxy over HTTP (default "grpc")
       "minFrames": 3,                      // per-stream override
       "timeoutMs": 10000,                  // per-stream override
+      "intervalSeconds": 300,              // per-stream override: check this stream every 5 minutes
       "addr": "other-host:443",            // per-stream override
       "tls": true,                         // per-stream override
       "expect": {                          // payload validation, per frame
@@ -268,6 +269,25 @@ frames. A native check against the backend does not see it. A stream with
 The [demo stack](#demo-stack-one-command) runs Envoy
 ([`deploy/docker-compose/envoy.yaml`](deploy/docker-compose/envoy.yaml)) in front of the healthy
 demo server and checks `btc_quotes_web` through it.
+
+### Per-stream check interval
+
+In daemon mode every stream runs on its own timer. A stream with `intervalSeconds` is checked that
+often; the others use the top-level `intervalSeconds` (default 30). A heavy or rate-limited stream
+can be checked every 5 minutes while the rest stay at 30 seconds, with one line in its stream
+definition:
+
+```json
+"intervalSeconds": 300
+```
+
+- If a stream's previous check is still running when its timer fires, that stream skips the tick
+  and logs a warning; other streams are not held up.
+- `--once` checks every stream once, whatever its interval.
+- The value must be a positive number of seconds; a bad one stops the checker with exit code 2 and
+  names the stream.
+- The bundled alert rules are tuned for checks every 30 seconds; see [Alerting](#alerting) for
+  streams checked much less often.
 
 ### Data freshness
 
@@ -387,7 +407,7 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 | `grpc_stream_validation_fail_total{rule}` | counter | payload failures: `missing_field`/`mismatch`/`invalid_timestamp` |
 | `grpc_stream_data_age_seconds` | gauge | largest age of the data in the frames of the last check (streams with a `freshness` rule); absent after a check that measured no data age |
 | `grpc_stream_last_success_timestamp_seconds` | gauge | when this stream last fully passed |
-| `grpc_stream_last_run_timestamp_seconds` | gauge | when the checker last completed a run |
+| `grpc_stream_last_run_timestamp_seconds` | gauge | when the checker last completed a check of any stream |
 
 ## Alerting
 
@@ -395,6 +415,17 @@ Ready-made Prometheus rules ship in
 [`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): nine alerts with
 severities, `for:` windows, and runbook-style descriptions, copy-paste compatible with plain
 Prometheus `rule_files:` and with a prometheus-operator `PrometheusRule`.
+
+The windows and thresholds assume checks every 30 seconds. For a stream with a long per-stream
+`intervalSeconds`:
+
+- `GrpcStreamNoRecentSuccess` fires only when the last check failed, so a stream that passes every
+  10 minutes does not page.
+- `GrpcStreamErrors` needs more than 2 errors in 10 minutes: a stream checked every 5 minutes or
+  less often never gets there. `GrpcStreamFirstFrameSlow` and `GrpcStreamDataStale` look at 5-minute
+  windows, which hold one check or none of such a stream. Raise those windows if you rely on them.
+- `GrpcStreamsCheckerDead` expects some check to complete every 2 minutes: keep at least one stream
+  checked more often than that, or raise its threshold.
 
 ## Docker
 

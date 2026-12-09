@@ -171,10 +171,40 @@ tests:
               addr: x:1
               dc: dev
             exp_annotations:
-              summary: 'gRPC stream stuck is stuttering (max gap 8kms)'
+              summary: 'gRPC stream stuck is stuttering (max gap 8000ms)'
               description: >-
                 The largest gap between consecutive frames within a check on
                 stuck (dev) exceeds 5s. The producer is alive but not keeping
                 up. A check that got fewer than two frames measures no gap and
                 removes the series, so a stream that is down fires
                 GrpcStreamDown, not this alert.
+
+  # "rare" is checked every 10 minutes and passes each time; "failing"
+  # passed once at 0m and has failed every check since. Only "failing" may
+  # fire: an old last success with a passing last check is no outage.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_last_success_timestamp_seconds{stream="rare", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '0x9 600x10'
+      - series: 'grpc_stream_up{stream="rare", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '1x20'
+      - series: 'grpc_stream_last_success_timestamp_seconds{stream="failing", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '0x20'
+      - series: 'grpc_stream_up{stream="failing", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '1 0x19'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: GrpcStreamNoRecentSuccess
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamNoRecentSuccess
+              severity: critical
+              stream: failing
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream failing has not passed a check in 5m'
+              description: >-
+                No fully successful check (frames + validation) for failing
+                (dev) in over 5 minutes, and its last check failed.

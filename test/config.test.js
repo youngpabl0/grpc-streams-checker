@@ -206,6 +206,17 @@ test('requestDelayMs: positive, only with requests, and within the check budget'
   assert.doesNotThrow(load({ requests: [{}, {}, {}], requestDelayMs: 2500 }, { firstFrameTimeoutMs: 6000 }));
 });
 
+test('per-stream intervalSeconds: optional, a positive number of seconds', () => {
+  const load = (extra) => () => loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, ...extra }] }), {});
+  assert.equal(load({ intervalSeconds: 300 })().streams[0].intervalSeconds, 300);
+  assert.equal(load({ intervalSeconds: 0.5 })().streams[0].intervalSeconds, 0.5);
+  assert.equal(load({})().streams[0].intervalSeconds, undefined);
+  assert.throws(load({ intervalSeconds: 0 }), /stream "s1": "intervalSeconds" must be a positive number, got 0/);
+  assert.throws(load({ intervalSeconds: -5 }), /"intervalSeconds" must be a positive number, got -5/);
+  assert.throws(load({ intervalSeconds: '60' }), /"intervalSeconds" must be a positive number, got "60"/);
+  assert.throws(load({ intervalSeconds: 1e7 }), /stream "s1": "intervalSeconds" must be at most/);
+});
+
 test('non-numeric, zero and negative numbers from env -> rejected with the value', () => {
   const file = tmpConfig({ addr: 'x:1', streams: [validStream] });
   assert.throws(() => loadConfig(file, { INTERVAL_SECONDS: 'abc' }),

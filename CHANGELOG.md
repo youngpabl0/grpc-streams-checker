@@ -3,6 +3,22 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow SemVer.
 
+## [Unreleased]
+
+### Added
+- Per-stream `intervalSeconds`: a stream can be checked on its own interval;
+  streams without it keep the top-level one. Every stream now runs on its own
+  timer, and a check still in flight skips only its own stream's next tick.
+  The value is validated at startup (positive number, exit code 2 otherwise).
+  `grpc_stream_last_run_timestamp_seconds` is now set after every completed
+  check instead of after a full pass over all streams.
+
+### Fixed
+- `GrpcStreamStuttering` printed the gap through `humanize`, so 8000 ms read
+  as "8kms"; it now prints "8000ms".
+- `GrpcStreamNoRecentSuccess` no longer fires for a stream whose last check
+  passed, which a stream checked less often than every 5 minutes would hit.
+
 ## [2.0.0] - 2026-12-08
 
 ### Breaking

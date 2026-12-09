@@ -96,7 +96,10 @@ function loadConfig(configPath, env = process.env) {
       return;
     }
     const tag = s.name ? `stream "${s.name}"` : `streams[${i}]`;
-    const streamNumbers = [['timeoutMs', false, MAX_TIMER_MS], ['minFrames', true, Infinity], ['requestDelayMs', false, MAX_TIMER_MS]];
+    const streamNumbers = [
+      ['timeoutMs', false, MAX_TIMER_MS], ['minFrames', true, Infinity],
+      ['requestDelayMs', false, MAX_TIMER_MS], ['intervalSeconds', false, MAX_TIMER_MS / 1000],
+    ];
     for (const [key, integer, max] of streamNumbers) {
       const problem = s[key] === undefined ? null : numberProblem(s[key], integer, max);
       if (problem) problems.push(`${tag}: "${key}" ${problem}, got ${JSON.stringify(s[key])}`);

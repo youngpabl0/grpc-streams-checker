@@ -9,6 +9,8 @@
 # run prometheus-operator: the `groups:` block below is copy-paste compatible).
 # Tune the thresholds and `for:` durations to your latency/interval budgets:
 # defaults assume intervalSeconds=30 and paging only after ~2-3 failed checks.
+# Streams checked less often than every few minutes (a per-stream
+# intervalSeconds) see the README, section Alerting.
 
 groups:
   - name: grpc-streams-checker
@@ -60,7 +62,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: 'gRPC stream {{ $labels.stream }} is stuttering (max gap {{ $value | humanize }}ms)'
+          summary: 'gRPC stream {{ $labels.stream }} is stuttering (max gap {{ printf "%.0f" $value }}ms)'
           description: >-
             The largest gap between consecutive frames within a check on
             {{ $labels.stream }} ({{ $labels.dc }}) exceeds 5s. The producer is
@@ -119,16 +121,21 @@ groups:
 
       # ------------------------------------------------------------------
       # Nothing green for too long, even if individual checks flap.
+      # A stream whose last check passed is fine however long ago that
+      # was: it may simply be checked less often than every 5 minutes.
       # ------------------------------------------------------------------
       - alert: GrpcStreamNoRecentSuccess
-        expr: time() - grpc_stream_last_success_timestamp_seconds > 300
+        expr: >-
+          time() - grpc_stream_last_success_timestamp_seconds > 300
+          unless grpc_stream_up == 1
         labels:
           severity: critical
         annotations:
           summary: 'gRPC stream {{ $labels.stream }} has not passed a check in 5m'
           description: >-
             No fully successful check (frames + validation) for
-            {{ $labels.stream }} ({{ $labels.dc }}) in over 5 minutes.
+            {{ $labels.stream }} ({{ $labels.dc }}) in over 5 minutes, and
+            its last check failed.
 
       # ------------------------------------------------------------------
       # The checker itself died: silence must never look like health.
