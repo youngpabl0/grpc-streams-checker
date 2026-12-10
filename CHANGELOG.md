@@ -12,6 +12,12 @@ All notable changes to this project are documented here. The format follows
   The value is validated at startup (positive number, exit code 2 otherwise).
   `grpc_stream_last_run_timestamp_seconds` is now set after every completed
   check instead of after a full pass over all streams.
+- Config reload without a restart, on `SIGHUP` and when the config file
+  changes on disk (polled, so files replaced by rename and Kubernetes
+  ConfigMap symlink swaps are seen). The new file is validated like at
+  startup; an invalid one is logged and the checker keeps the running config.
+  The series of streams that are removed or relabelled leave `/metrics`, and
+  cached protos and reflection descriptors are dropped.
 
 ### Fixed
 - `GrpcStreamStuttering` printed the gap through `humanize`, so 8000 ms read

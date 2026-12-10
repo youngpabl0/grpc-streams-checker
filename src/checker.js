@@ -55,8 +55,9 @@ function loadFromReflection(streamDef, target, useTls, creds, opts) {
   return pending;
 }
 
-/** Forget every descriptor fetched through reflection (tests, config reloads). */
-function clearReflectionCache() {
+/** Forget every parsed proto and every descriptor fetched through reflection (tests, config reloads). */
+function clearCaches() {
+  packageCache.clear();
   reflectionCache.clear();
 }
 
@@ -280,4 +281,4 @@ function runStream(ServiceCtor, streamDef, ctx) {
   });
 }
 
-module.exports = { checkStream, clearReflectionCache };
+module.exports = { checkStream, clearCaches };

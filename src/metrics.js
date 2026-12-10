@@ -124,9 +124,29 @@ function recordCheck(labels, out) {
   if (out.result === 'ok') lastSuccess.set(labels, Math.floor(Date.now() / 1000));
 }
 
+// Every family keyed by a stream; the last three carry one more label.
+const STREAM_FAMILIES = [up, firstFrameSeconds, maxInterFrameMs, framesLastCheck, framesTotal, dataAgeSeconds, lastSuccess];
+const STREAM_FAMILIES_EXTRA_LABEL = [checkTotal, errorTotal, validationFailTotal];
+
+/**
+ * Remove every series of one stream, from every family (a config reload
+ * dropped the stream or changed its labels).
+ *
+ * @param {object} labels { stream, method, addr, dc }
+ */
+async function removeStream(labels) {
+  for (const family of STREAM_FAMILIES) family.remove(labels);
+  for (const family of STREAM_FAMILIES_EXTRA_LABEL) {
+    for (const { labels: series } of (await family.get()).values) {
+      if (Object.keys(labels).every((k) => series[k] === labels[k])) family.remove(series);
+    }
+  }
+}
+
 module.exports = {
   register,
   recordCheck,
+  removeStream,
   up,
   checkTotal,
   errorTotal,

@@ -289,6 +289,25 @@ definition:
 - The bundled alert rules are tuned for checks every 30 seconds; see [Alerting](#alerting) for
   streams checked much less often.
 
+### Reloading the config
+
+In daemon mode the checker picks up a changed config without a restart: on `SIGHUP`
+(`kill -HUP <pid>`) and when the config file changes on disk. The file is polled every second and
+read once it has stayed unchanged for one more second, so one save means one reload; the poll
+follows symlinks, so a file replaced by rename and a Kubernetes ConfigMap update both count.
+
+- The new file goes through the same validation as at startup. If it is invalid, the checker logs
+  `config reload rejected` with every problem and keeps running on the previous config; it does
+  not exit.
+- A valid file replaces the running stream set: every stream is checked right away and then on its
+  interval. Cached `.proto` files and reflection descriptors are dropped, so changed schemas take
+  effect. After a change to a `.proto` file alone, send `SIGHUP`.
+- The series of a stream that is gone, or whose `stream`, `method`, `addr` or `dc` label changed,
+  are removed from every metric, so `/metrics` does not keep them. A check that was running for
+  such a stream records nothing.
+- Environment variables (`PORT`, `ADDR`, `DC` and the other overrides) and the `--only` flag are
+  read at startup; changing them needs a restart. `--once` does not watch the file.
+
 ### Data freshness
 
 A stream can stay open, deliver frames on time and pass payload validation while serving data that
@@ -496,7 +515,10 @@ prometheusRule:
 Other values: `existingConfigMap` / `existingProtosConfigMap` to bring your own ConfigMaps,
 `prometheusRule.additionalGroups` to append your own rule groups, `scrapeAnnotations` for
 annotation-based scraping, plus the usual `resources`, `nodeSelector`, `tolerations`, `affinity`,
-`podAnnotations`, `imagePullSecrets`. Pods roll automatically when the config or the protos change.
+`podAnnotations`, `imagePullSecrets`. Pods roll automatically on `helm upgrade` when the config or
+the protos change (a checksum annotation). A ConfigMap changed outside Helm, for example with
+`existingConfigMap`, does not roll the pod: the kubelet updates the mounted `streams.json`, usually
+within a minute, and the checker [reloads it](#reloading-the-config).
 See [`values.yaml`](deploy/helm/grpc-streams-checker/values.yaml) for every key.
 
 ## Built on

@@ -5,12 +5,13 @@
  */
 'use strict';
 
+const fs = require('node:fs');
 const http = require('node:http');
 
 const logger = require('./logger');
 const metrics = require('./metrics');
 const { loadConfig } = require('./config');
-const { checkStream } = require('./checker');
+const checker = require('./checker');
 
 const CONFIG_PATH = process.env.CONFIG || 'streams.json';
 
@@ -21,10 +22,17 @@ function onlyFilter() {
   return new Set(arg.slice('--only='.length).split(',').map((s) => s.trim()).filter(Boolean));
 }
 
-// One check of one stream: record its metrics and log the outcome.
-async function checkOnce(cfg, s) {
-  const labels = { stream: s.name, method: s.method, addr: s.addr || cfg.addr, dc: cfg.dc };
-  const out = await checkStream(s, {
+const labelsOf = (cfg, s) => ({ stream: s.name, method: s.method, addr: s.addr || cfg.addr, dc: cfg.dc });
+
+/**
+ * One check of one stream: record its metrics and log the outcome.
+ * `live()` turns false when a config reload has stopped this stream's
+ * schedule; a check still in flight then records nothing, so a removed
+ * stream's series do not come back.
+ */
+async function checkOnce(cfg, s, live = () => true) {
+  const labels = labelsOf(cfg, s);
+  const out = await checker.checkStream(s, {
     addr: cfg.addr,
     tls: cfg.tls,
     timeoutMs: s.timeoutMs || cfg.firstFrameTimeoutMs,
@@ -33,6 +41,7 @@ async function checkOnce(cfg, s) {
     includeDirs: cfg.protoIncludeDirs,
   });
 
+  if (!live()) return out;
   metrics.recordCheck(labels, out);
 
   const line = {
@@ -58,10 +67,15 @@ async function checkOnce(cfg, s) {
  * checks on top of each other: if a stream's previous check is still going
  * when its timer fires, that stream skips the tick; other streams go on.
  *
- * @return {Array} the timers, for clearInterval on shutdown
+ * `check(stream, live)` gets a `live()` that turns false once the schedule
+ * is stopped.
+ *
+ * @return {Function} stop(): clear the timers (shutdown, config reload)
  */
 function scheduleStreams(streams, defaultSeconds, check) {
-  return streams.map((s) => {
+  let stopped = false;
+  const live = () => !stopped;
+  const timers = streams.map((s) => {
     let inFlight = false;
     const tick = async () => {
       if (inFlight) {
@@ -70,7 +84,7 @@ function scheduleStreams(streams, defaultSeconds, check) {
       }
       inFlight = true;
       try {
-        await check(s);
+        await check(s, live);
       } catch (err) {
         logger.error({ stream: s.name, err: err.message }, 'check failed to run');
       } finally {
@@ -80,6 +94,79 @@ function scheduleStreams(streams, defaultSeconds, check) {
     tick();
     return setInterval(tick, (s.intervalSeconds || defaultSeconds) * 1000);
   });
+  return () => {
+    stopped = true;
+    timers.forEach(clearInterval);
+  };
+}
+
+/**
+ * Schedule the streams of `cfg` (narrowed by `only`) and swap them for a new
+ * config on reload(). The new file goes through loadConfig(), the same
+ * validation as at startup; an invalid one is logged and the running config
+ * stays. On a swap the old schedule stops, cached protos and reflection
+ * descriptors are dropped, and every series of a stream that is gone or whose
+ * labels changed is removed. Reloads run one after another.
+ */
+function runStreams(cfg, only) {
+  let current;
+  const schedule = (c) => {
+    const streams = c.streams.filter((s) => !only || only.has(s.name));
+    current = { cfg: c, streams, stop: scheduleStreams(streams, c.intervalSeconds, (s, live) => checkOnce(c, s, live)) };
+  };
+  schedule(cfg);
+
+  const swap = async (configPath) => {
+    let next;
+    try {
+      next = loadConfig(configPath);
+    } catch (err) {
+      logger.error({ err: err.message }, 'config reload rejected, still running the previous config');
+      return false;
+    }
+    const old = current;
+    old.stop();
+    checker.clearCaches();
+    schedule(next);
+
+    const key = (l) => JSON.stringify([l.stream, l.method, l.addr, l.dc]);
+    const kept = new Set(current.streams.map((s) => key(labelsOf(next, s))));
+    for (const s of old.streams) {
+      const labels = labelsOf(old.cfg, s);
+      if (!kept.has(key(labels))) await metrics.removeStream(labels);
+    }
+    if (old.cfg.addr !== next.addr || old.cfg.dc !== next.dc) metrics.lastRun.remove({ addr: old.cfg.addr, dc: old.cfg.dc });
+    logger.info({ streams: current.streams.length, intervalSeconds: next.intervalSeconds }, 'config reloaded');
+    return true;
+  };
+
+  let queue = Promise.resolve();
+  return {
+    // resolves to true if the new config was applied
+    reload: (configPath) => (queue = queue.then(() => swap(configPath))),
+    stop: () => current.stop(),
+  };
+}
+
+/**
+ * Call onChange once the config file has changed and stayed unchanged for one
+ * more poll. fs.watchFile polls stat(), which follows symlinks, so it keeps
+ * working when an editor replaces the file by rename or Kubernetes swaps the
+ * symlinks of a mounted ConfigMap, where fs.watch on the file goes deaf.
+ *
+ * @return {Function} stop()
+ */
+function watchConfig(file, onChange, intervalMs = 1000) {
+  let debounce;
+  const listener = () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(onChange, intervalMs);
+  };
+  fs.watchFile(file, { interval: intervalMs }, listener);
+  return () => {
+    clearTimeout(debounce);
+    fs.unwatchFile(file, listener);
+  };
 }
 
 function main() {
@@ -99,9 +186,9 @@ function main() {
     'starting grpc-streams-checker',
   );
   const only = onlyFilter();
-  const streams = cfg.streams.filter((s) => !only || only.has(s.name));
 
   if (process.argv.includes('--once')) {
+    const streams = cfg.streams.filter((s) => !only || only.has(s.name));
     Promise.all(streams.map((s) => checkOnce(cfg, s)))
       .then((results) => {
         const failed = results.filter((r) => r.result !== 'ok').length;
@@ -133,13 +220,20 @@ function main() {
   });
   httpServer.listen(cfg.port, () => logger.info({ port: cfg.port }, 'metrics server listening on /metrics'));
 
-  const timers = scheduleStreams(streams, cfg.intervalSeconds, (s) => checkOnce(cfg, s));
+  const runner = runStreams(cfg, only);
+  const reload = (reason) => {
+    logger.info({ reason, config: CONFIG_PATH }, 'reloading config');
+    runner.reload(CONFIG_PATH);
+  };
+  process.on('SIGHUP', () => reload('SIGHUP'));
+  const unwatch = watchConfig(CONFIG_PATH, () => reload('file changed'));
 
   // Graceful shutdown: Kubernetes sends SIGTERM on rollout/eviction; exit
   // promptly instead of hanging until the grace period kills us.
   const shutdown = (signal) => {
     logger.info({ signal }, 'shutting down');
-    timers.forEach(clearInterval);
+    unwatch();
+    runner.stop();
     httpServer.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 3000).unref(); // belt & braces
   };
@@ -149,4 +243,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { scheduleStreams };
+module.exports = { scheduleStreams, runStreams, watchConfig };

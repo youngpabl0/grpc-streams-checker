@@ -17,7 +17,7 @@ const path = require('node:path');
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 const { ReflectionService } = require('@grpc/reflection');
-const { checkStream, clearReflectionCache } = require('../src/checker');
+const { checkStream, clearCaches } = require('../src/checker');
 const descriptor = require('protobufjs/ext/descriptor');
 const {
   LOADER_OPTS: LOADER, fileDescriptorInfo, fileDescriptorSet, wellKnownDescriptors,
@@ -165,7 +165,7 @@ before(async () => {
 
 after(() => servers.forEach((s) => s.forceShutdown()));
 
-beforeEach(() => clearReflectionCache());
+beforeEach(() => clearCaches());
 
 const priceDefNoProto = (extra = {}) => ({
   name: 'reflected_price',
