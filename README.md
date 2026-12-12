@@ -474,10 +474,13 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
   -f my-values.yaml
 ```
 
+The chart is also published as an OCI artifact, with the image `ghcr.io/youngpabl0/grpc-streams-checker`:
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.2.1 -f my-values.yaml`.
+
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.
 
-Build the image from the repo `Dockerfile` and push it to your registry first. Auth tokens belong
+To run your own build instead of the published image, build it from the repo `Dockerfile` and push it to your registry first. Auth tokens belong
 in a `Secret` exposed as an env var (`GRPC_TOKEN`); the config references it as `${GRPC_TOKEN}`, so
 no credentials live in the ConfigMap. A minimal `my-values.yaml`:
 
