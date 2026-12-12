@@ -1,0 +1,94 @@
+name: Publish
+
+# Manual only: builds the container image of an existing release tag and,
+# optionally, pushes the Helm chart to ghcr.io as an OCI artifact.
+# It creates no tag and no GitHub release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_ref:
+        description: 'Release tag to build the image from (the image tag is this without the leading v)'
+        required: true
+        default: 'v2.0.0'
+      push_chart:
+        description: 'Also package and push the Helm chart from the branch this run starts on'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.app_ref }}
+      - id: version
+        name: Image version from the release tag
+        env:
+          APP_REF: ${{ inputs.app_ref }}
+        run: |
+          version="${APP_REF#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "app_ref must be a release tag like v2.0.0, got: $APP_REF" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/grpc-streams-checker:${{ steps.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+
+  chart:
+    if: ${{ inputs.push_chart }}
+    needs: image
+    runs-on: ubuntu-latest
+    env:
+      CHART_DIR: deploy/helm/grpc-streams-checker
+      CHART_REPO: oci://ghcr.io/${{ github.repository_owner }}/charts
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+      - run: helm lint --strict "$CHART_DIR"
+      - name: The chart must point at the image built above
+        env:
+          IMAGE_VERSION: ${{ needs.image.outputs.version }}
+        run: |
+          app_version="$(yq '.appVersion' "$CHART_DIR/Chart.yaml")"
+          if [ "$app_version" != "$IMAGE_VERSION" ]; then
+            echo "Chart appVersion $app_version differs from the image version $IMAGE_VERSION" >&2
+            exit 1
+          fi
+      - run: helm package "$CHART_DIR" --destination dist
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
+      - name: Refuse to overwrite a chart version that is already published
+        run: |
+          version="$(yq '.version' "$CHART_DIR/Chart.yaml")"
+          if helm show chart "$CHART_REPO/grpc-streams-checker" --version "$version" > /dev/null 2>&1; then
+            echo "Chart version $version is already in $CHART_REPO: bump version in Chart.yaml" >&2
+            exit 1
+          fi
+      - run: helm push dist/grpc-streams-checker-*.tgz "$CHART_REPO"

@@ -4,16 +4,38 @@ apiVersion: v2
 name: grpc-streams-checker
 description: Synthetic monitoring for gRPC streams, with Prometheus metrics and ready-made alert rules.
 type: application
-version: 0.2.0
+version: 0.2.1
 appVersion: "2.0.0"
 home: https://github.com/youngpabl0/grpc-streams-checker
 sources:
   - https://github.com/youngpabl0/grpc-streams-checker
 keywords:
   - grpc
+  - grpc-web
   - streaming
   - synthetic-monitoring
   - prometheus
   - observability
+maintainers:
+  - name: youngpabl0
+    url: https://github.com/youngpabl0
 annotations:
   licenses: Apache-2.0
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/category: monitoring-logging
+  artifacthub.io/links: |
+    - name: Source
+      url: https://github.com/youngpabl0/grpc-streams-checker
+    - name: Configuration
+      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.0.0/README.md#configuration
+  artifacthub.io/changes: |
+    - kind: added
+      description: Chart README and Artifact Hub annotations; maintainers in Chart.yaml
+    - kind: changed
+      description: The values.yaml comment on image.repository names the published image; templates and default values are unchanged
+  artifacthub.io/images: |
+    - name: grpc-streams-checker
+      image: ghcr.io/youngpabl0/grpc-streams-checker:2.0.0
+      platforms:
+        - linux/amd64
+        - linux/arm64

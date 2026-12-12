@@ -6,7 +6,8 @@
 replicaCount: 1
 
 image:
-  # Build from the repo Dockerfile and push to your registry, then point this at it.
+  # Published from the repo Dockerfile by the Publish workflow. To run your own
+  # build, push it to your registry and point this at it.
   repository: ghcr.io/youngpabl0/grpc-streams-checker
   # Defaults to the chart's appVersion.
   tag: ""
