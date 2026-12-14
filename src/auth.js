@@ -33,8 +33,8 @@ function buildMetadata(auth) {
   return md;
 }
 
-function expandEnv(value) {
-  return value.replace(/\$\{([A-Za-z0-9_]+)\}/g, (_, name) => process.env[name] || '');
+function expandEnv(value, env = process.env) {
+  return value.replace(/\$\{([A-Za-z0-9_]+)\}/g, (_, name) => env[name] || '');
 }
 
-module.exports = { buildMetadata };
+module.exports = { buildMetadata, expandEnv };

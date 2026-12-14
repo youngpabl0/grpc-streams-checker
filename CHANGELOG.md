@@ -18,6 +18,17 @@ All notable changes to this project are documented here. The format follows
   startup; an invalid one is logged and the checker keeps the running config.
   The series of streams that are removed or relabelled leave `/metrics`, and
   cached protos and reflection descriptors are dropped.
+- Result sinks. Every completed check logs one JSON line with a fixed set of
+  fields (`stream`, `method`, `addr`, `dc`, `result`, `code`, `frames`,
+  `firstFrameMs`, `maxGapMs`, `dataAgeSeconds`, `durationMs`, `failedRule`,
+  `error`; `null` where nothing was measured), so the log is a record of
+  every check. The line now always carries the four labels, `durationMs` and
+  `failedRule`. An optional top-level `webhook` (`url`, `headers`, both with
+  `${ENV_VAR}` expansion) gets a JSON POST in daemon mode when a stream goes
+  from ok to failing or back, and on a first check that fails. A timeout, an
+  error or a non-2xx answer is logged with the receiver's host only and never
+  affects the check. The values are validated at startup (exit code 2) and on
+  reload.
 
 ### Fixed
 - `GrpcStreamStuttering` printed the gap through `humanize`, so 8000 ms read

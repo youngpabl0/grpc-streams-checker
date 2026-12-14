@@ -12,6 +12,7 @@ const logger = require('./logger');
 const metrics = require('./metrics');
 const { loadConfig } = require('./config');
 const checker = require('./checker');
+const webhook = require('./webhook');
 
 const CONFIG_PATH = process.env.CONFIG || 'streams.json';
 
@@ -32,6 +33,7 @@ const labelsOf = (cfg, s) => ({ stream: s.name, method: s.method, addr: s.addr |
  */
 async function checkOnce(cfg, s, live = () => true) {
   const labels = labelsOf(cfg, s);
+  const started = Date.now();
   const out = await checker.checkStream(s, {
     addr: cfg.addr,
     tls: cfg.tls,
@@ -44,15 +46,19 @@ async function checkOnce(cfg, s, live = () => true) {
   if (!live()) return out;
   metrics.recordCheck(labels, out);
 
+  // One line per completed check with the same fields every time (null when
+  // not measured), documented in the README as the check record.
   const line = {
-    stream: s.name,
+    ...labels,
     result: out.result,
+    code: out.code ?? null,
     frames: out.frames,
     firstFrameMs: Math.round(out.firstFrameMs),
     maxGapMs: Math.round(out.maxGapMs),
-    dataAgeSeconds: out.dataAgeSeconds != null ? Math.round(out.dataAgeSeconds * 10) / 10 : undefined,
-    code: out.code,
-    error: out.error,
+    dataAgeSeconds: out.dataAgeSeconds != null ? Math.round(out.dataAgeSeconds * 10) / 10 : null,
+    durationMs: Date.now() - started,
+    failedRule: out.failedRule ?? null,
+    error: out.error ?? null,
   };
   if (out.result === 'ok') logger.info(line, 'stream ok');
   else logger.warn(line, 'stream check failed');
@@ -107,12 +113,34 @@ function scheduleStreams(streams, defaultSeconds, check) {
  * stays. On a swap the old schedule stops, cached protos and reflection
  * descriptors are dropped, and every series of a stream that is gone or whose
  * labels changed is removed. Reloads run one after another.
+ *
+ * The ok/failing state of each stream is kept in memory for the webhook: a
+ * kept stream keeps its state over a reload, a removed one forgets it.
  */
 function runStreams(cfg, only) {
   let current;
+  const key = (l) => JSON.stringify([l.stream, l.method, l.addr, l.dc]);
+  const states = webhook.stateTracker();
+
+  // A state change goes to the webhook, if one is set, without waiting for it:
+  // a slow or failing receiver never delays a check or its schedule.
+  const check = (c) => async (s, live) => {
+    const out = await checkOnce(c, s, live);
+    if (!live()) return out;
+    const labels = labelsOf(c, s);
+    const change = states.update(key(labels), out.result);
+    if (change && c.webhook) {
+      webhook.notify(c.webhook, {
+        ...labels, ...change, result: out.result, code: out.code ?? null,
+        error: out.error ?? null, time: new Date().toISOString(),
+      });
+    }
+    return out;
+  };
+
   const schedule = (c) => {
     const streams = c.streams.filter((s) => !only || only.has(s.name));
-    current = { cfg: c, streams, stop: scheduleStreams(streams, c.intervalSeconds, (s, live) => checkOnce(c, s, live)) };
+    current = { cfg: c, streams, stop: scheduleStreams(streams, c.intervalSeconds, check(c)) };
   };
   schedule(cfg);
 
@@ -129,11 +157,13 @@ function runStreams(cfg, only) {
     checker.clearCaches();
     schedule(next);
 
-    const key = (l) => JSON.stringify([l.stream, l.method, l.addr, l.dc]);
     const kept = new Set(current.streams.map((s) => key(labelsOf(next, s))));
     for (const s of old.streams) {
       const labels = labelsOf(old.cfg, s);
-      if (!kept.has(key(labels))) await metrics.removeStream(labels);
+      if (!kept.has(key(labels))) {
+        states.drop(key(labels));
+        await metrics.removeStream(labels);
+      }
     }
     if (old.cfg.addr !== next.addr || old.cfg.dc !== next.dc) metrics.lastRun.remove({ addr: old.cfg.addr, dc: old.cfg.dc });
     logger.info({ streams: current.streams.length, intervalSeconds: next.intervalSeconds }, 'config reloaded');

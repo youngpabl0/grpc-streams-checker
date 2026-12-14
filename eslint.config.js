@@ -13,7 +13,7 @@ module.exports = [
       ecmaVersion: 2022,
       sourceType: 'commonjs',
       globals: Object.fromEntries([
-        'Buffer', '__dirname', 'console', 'fetch', 'process',
+        'AbortSignal', 'Buffer', 'Headers', '__dirname', 'console', 'fetch', 'process',
         'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout',
       ].map((name) => [name, 'readonly'])),
     },

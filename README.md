@@ -76,7 +76,7 @@ node examples/demo-server.js
 # terminal 2: run the checker against it
 cp streams.example.json streams.json
 node src/index.js --once
-#  → {"stream":"price_stream","result":"ok","frames":3,"firstFrameMs":223,...}
+#  → {"stream":"price_stream",...,"result":"ok","code":null,"frames":3,"firstFrameMs":223,...}
 ```
 
 Now break it and watch the checker notice:
@@ -137,6 +137,11 @@ the variable at the top).
   "auth": {                         // optional; ${VARS} expand from the environment
     "token": "${GRPC_TOKEN}",       // → authorization: Bearer <token>
     "metadata": { "x-tenant": "${TENANT_ID}" }
+  },
+
+  "webhook": {                      // optional; POST when a stream turns failing or ok again
+    "url": "${STATE_WEBHOOK_URL}",  // http or https; ${VARS} expand from the environment
+    "headers": { "authorization": "Bearer ${WEBHOOK_TOKEN}" }
   },
 
   "streams": [
@@ -308,6 +313,47 @@ follows symlinks, so a file replaced by rename and a Kubernetes ConfigMap update
 - Environment variables (`PORT`, `ADDR`, `DC` and the other overrides) and the `--only` flag are
   read at startup; changing them needs a restart. `--once` does not watch the file.
 
+### Check log and state webhook
+
+Every completed check writes one JSON line to stdout (`msg` `stream ok` at level 30, or
+`stream check failed` at level 40), so a log shipper turns the output into a record of every
+check. Besides pino's own `level`, `time`, `pid`, `hostname` and `msg`, the line always carries the
+same fields, `null` where the check measured nothing:
+
+| Field | Meaning |
+|---|---|
+| `stream`, `method`, `addr`, `dc` | the metric labels of the stream |
+| `result` | `ok`/`timeout`/`insufficient_frames`/`validation_failed`/`stale`/`error` |
+| `code` | gRPC status code of a failed call (`UNAVAILABLE`, ...) |
+| `frames` | frames received |
+| `firstFrameMs`, `maxGapMs` | time to first frame and largest gap between frames, ms |
+| `dataAgeSeconds` | largest data age seen (streams with `freshness`) |
+| `durationMs` | wall time of the check |
+| `failedRule`, `error` | the failed payload rule and the error message |
+
+With a top-level `webhook` the checker also POSTs a JSON body when a stream changes state, so a
+chat or paging tool hears about it without Prometheus in the path:
+
+```json
+{"stream":"price_stream","method":"PriceStream","addr":"localhost:50051","dc":"dev",
+ "previousState":"ok","state":"failing","result":"timeout","code":null,
+ "error":"no frame within 5000ms","time":"2026-12-14T10:00:00.000Z"}
+```
+
+- States are `ok` and `failing` (any result but `ok`). A notification goes out on `ok` to
+  `failing` and on `failing` to `ok`; the first check of a stream notifies only if it fails
+  (`previousState` is then `null`).
+- State lives in memory: after a restart a stream that is still failing is notified again. A
+  config reload keeps the state of streams that stay and forgets the removed ones; a changed
+  `webhook` applies from the next notification.
+- `url` must be `http` or `https`; `headers` maps header names to strings. Both expand
+  `${ENV_VAR}`, so tokens stay out of the config file. A bad value stops the checker at startup
+  with exit code 2 (a reload keeps the previous config).
+- The POST has a 5 second timeout and is not retried. A timeout, an error or a non-2xx answer is
+  logged as a warning with the receiver's host only (never the URL or headers) and does not touch
+  the check, its metrics or the schedule.
+- `--once` sends no webhook: its exit code already says whether every stream passed.
+
 ### Data freshness
 
 A stream can stay open, deliver frames on time and pass payload validation while serving data that
@@ -378,7 +424,8 @@ Environment overrides: `CONFIG`, `ADDR`, `DC`, `PORT` (default 4777), `TIMEOUT_M
 `INTERVAL_SECONDS`, `MIN_FRAMES`, `LOG_LEVEL`. Numbers must be positive (`MIN_FRAMES` and `PORT`
 whole numbers); a bad value stops the checker at startup with exit code 2 and names the setting.
 
-Logs are JSON lines. For readable logs locally, pipe them through
+Logs are JSON lines; every check writes one record (see
+[Check log and state webhook](#check-log-and-state-webhook)). For readable logs locally, pipe them through
 [`pino-pretty`](https://github.com/pinojs/pino-pretty): `node src/index.js | npx pino-pretty`.
 
 For auth beyond a bearer token (minted JWTs, AWS SigV4, mTLS) extend the single seam in

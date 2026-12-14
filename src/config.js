@@ -6,7 +6,9 @@
 
 const fs = require('fs');
 const path = require('path');
+const { URL } = require('node:url');
 const { UNITS } = require('./freshness');
+const { expandEnv } = require('./auth');
 
 // `proto` is required unless the stream resolves its schema through server reflection.
 const REQUIRED_STREAM_FIELDS = ['name', 'package', 'service', 'method'];
@@ -173,6 +175,33 @@ function loadConfig(configPath, env = process.env) {
       problems.push(`${tag}: no addr: set a top-level "addr" or a per-stream override`);
     }
   });
+
+  // The URL and header values expand ${ENV_VARS} here, so the check uses what
+  // the notification will use. Problems never print the values: they often carry tokens.
+  if (cfg.webhook !== undefined) {
+    const w = cfg.webhook;
+    if (!isObject(w)) {
+      problems.push('"webhook" must be an object like { "url": "https://..." }');
+    } else {
+      let url = null;
+      if (typeof w.url === 'string') {
+        try { url = new URL(expandEnv(w.url, env)); } catch { url = null; }
+      }
+      if (!url || !['http:', 'https:'].includes(url.protocol)) {
+        problems.push('webhook.url must be an http or https URL (after ${ENV_VAR} expansion)');
+      } else {
+        w.url = url.href;
+      }
+      if (w.headers !== undefined) {
+        if (!isObject(w.headers) || !Object.values(w.headers).every((v) => typeof v === 'string')) {
+          problems.push('webhook.headers must be an object of header names to string values');
+        } else {
+          w.headers = Object.fromEntries(Object.entries(w.headers).map(([k, v]) => [k, expandEnv(v, env)]));
+          try { new Headers(w.headers); } catch { problems.push('webhook.headers has an invalid header name or value'); }
+        }
+      }
+    }
+  }
 
   for (const dir of cfg.protoIncludeDirs) {
     if (!fs.existsSync(path.resolve(dir))) {
