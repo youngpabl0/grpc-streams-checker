@@ -5,36 +5,60 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-15
+
 ### Added
-- Per-stream `intervalSeconds`: a stream can be checked on its own interval;
-  streams without it keep the top-level one. Every stream now runs on its own
-  timer, and a check still in flight skips only its own stream's next tick.
-  The value is validated at startup (positive number, exit code 2 otherwise).
-  `grpc_stream_last_run_timestamp_seconds` is now set after every completed
-  check instead of after a full pass over all streams.
-- Config reload without a restart, on `SIGHUP` and when the config file
-  changes on disk (polled, so files replaced by rename and Kubernetes
+- Per-stream `intervalSeconds`: set it on a stream to check that stream on
+  its own interval; streams without it keep the top-level `intervalSeconds`.
+  Every stream now runs on its own timer, and a check that is still running
+  skips only its own stream's next tick. The value is validated at startup (a
+  positive number, otherwise exit code 2).
+- Config reload without a restart: send `SIGHUP`, or change the config file on
+  disk (the file is polled, so files replaced by rename and Kubernetes
   ConfigMap symlink swaps are seen). The new file is validated like at
   startup; an invalid one is logged and the checker keeps the running config.
-  The series of streams that are removed or relabelled leave `/metrics`, and
+  Series of streams that are removed or relabelled leave `/metrics`, and
   cached protos and reflection descriptors are dropped.
-- Result sinks. Every completed check logs one JSON line with a fixed set of
-  fields (`stream`, `method`, `addr`, `dc`, `result`, `code`, `frames`,
-  `firstFrameMs`, `maxGapMs`, `dataAgeSeconds`, `durationMs`, `failedRule`,
-  `error`; `null` where nothing was measured), so the log is a record of
-  every check. The line now always carries the four labels, `durationMs` and
-  `failedRule`. An optional top-level `webhook` (`url`, `headers`, both with
-  `${ENV_VAR}` expansion) gets a JSON POST in daemon mode when a stream goes
-  from ok to failing or back, and on a first check that fails. A timeout, an
-  error or a non-2xx answer is logged with the receiver's host only and never
-  affects the check. The values are validated at startup (exit code 2) and on
-  reload.
+- A JSON record of every check: each completed check logs one line with a
+  fixed set of fields (`stream`, `method`, `addr`, `dc`, `result`, `code`,
+  `frames`, `firstFrameMs`, `maxGapMs`, `dataAgeSeconds`, `durationMs`,
+  `failedRule`, `error`; `null` where nothing was measured). Nothing to turn
+  on: it is the existing "stream ok" / "stream check failed" log line.
+- State-change webhook: add a top-level `webhook` with `url` and optional
+  `headers` (both expand `${ENV_VAR}`) to get a JSON POST in daemon mode when
+  a stream goes from ok to failing or back, and on a first check that fails.
+  A timeout, an error or a non-2xx answer is logged with the receiver's host
+  only and never affects the check. The values are validated at startup (exit
+  code 2) and on reload.
+- Every release tag now publishes the container image
+  `ghcr.io/youngpabl0/grpc-streams-checker:<version>` for linux/amd64 and
+  linux/arm64 and the Helm chart `oci://ghcr.io/youngpabl0/charts/grpc-streams-checker`.
+  The chart's default image is the published image of its `appVersion`.
+
+### Changed
+- `grpc_stream_last_run_timestamp_seconds` is set after every completed check
+  instead of after a full pass over all streams.
+- Helm chart 0.3.0 with appVersion 2.1.0.
 
 ### Fixed
 - `GrpcStreamStuttering` printed the gap through `humanize`, so 8000 ms read
   as "8kms"; it now prints "8000ms".
 - `GrpcStreamNoRecentSuccess` no longer fires for a stream whose last check
   passed, which a stream checked less often than every 5 minutes would hit.
+
+### Upgrading from 2.0.0
+No breaking changes. What you may notice:
+1. The per-check log line has a fixed set of fields in a new order; fields
+   that were left out before (`code`, `error`, `dataAgeSeconds`) are now
+   present as `null`, and `method`, `addr`, `dc`, `durationMs` and
+   `failedRule` are new. Log parsers that match on field order or on a missing
+   key need a look.
+2. `GrpcStreamNoRecentSuccess` has a new expression
+   (`... > 300 unless grpc_stream_up == 1`): if you copied the rule, take the
+   new one from
+   `deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`.
+3. `grpc_stream_last_run_timestamp_seconds` moves after every check, not once
+   per pass, so it advances more often when streams have different intervals.
 
 ## [2.0.0] - 2026-12-08
 

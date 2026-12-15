@@ -521,8 +521,9 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
   -f my-values.yaml
 ```
 
-The chart is also published as an OCI artifact, with the image `ghcr.io/youngpabl0/grpc-streams-checker`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.2.1 -f my-values.yaml`.
+Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
+and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.3.0 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.

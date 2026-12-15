@@ -1,16 +1,22 @@
 name: Publish
 
-# Manual only: builds the container image of an existing release tag and,
-# optionally, pushes the Helm chart to ghcr.io as an OCI artifact.
-# It creates no tag and no GitHub release.
+# Runs on every pushed release tag (vX.Y.Z): builds the container image of
+# that tag for linux/amd64 and linux/arm64, pushes it to ghcr.io as X.Y.Z,
+# then pushes the Helm chart of the same tag to ghcr.io as an OCI artifact.
+# The manual trigger is a fallback that publishes an existing release tag.
+# It creates no tag and no GitHub release, and never overwrites a published
+# chart version.
 
 on:
+  push:
+    tags:
+      - 'v*.*.*'
   workflow_dispatch:
     inputs:
       app_ref:
         description: 'Release tag to build the image from (the image tag is this without the leading v)'
         required: true
-        default: 'v2.0.0'
+        default: 'v2.1.0'
       push_chart:
         description: 'Also package and push the Helm chart from the branch this run starts on'
         type: boolean
@@ -20,6 +26,10 @@ permissions:
   contents: read
   packages: write
 
+env:
+  APP_REF: ${{ github.event_name == 'push' && github.ref_name || inputs.app_ref }}
+  CHART_DIR: deploy/helm/grpc-streams-checker
+
 jobs:
   image:
     runs-on: ubuntu-latest
@@ -28,15 +38,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.app_ref }}
+          ref: ${{ env.APP_REF }}
       - id: version
         name: Image version from the release tag
-        env:
-          APP_REF: ${{ inputs.app_ref }}
         run: |
           version="${APP_REF#v}"
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "app_ref must be a release tag like v2.0.0, got: $APP_REF" >&2
+            exit 1
+          fi
+          pkg_version="$(jq -r '.version' package.json)"
+          app_version="$(yq '.appVersion' "$CHART_DIR/Chart.yaml")"
+          if [ "$pkg_version" != "$version" ] || [ "$app_version" != "$version" ]; then
+            echo "Tag $APP_REF does not match package.json version $pkg_version and chart appVersion $app_version at that tag" >&2
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -59,11 +73,12 @@ jobs:
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
 
   chart:
-    if: ${{ inputs.push_chart }}
+    # On a tag push the checkout below is the tag itself; on a manual run it
+    # is the branch the run starts on.
+    if: ${{ github.event_name == 'push' || inputs.push_chart }}
     needs: image
     runs-on: ubuntu-latest
     env:
-      CHART_DIR: deploy/helm/grpc-streams-checker
       CHART_REPO: oci://ghcr.io/${{ github.repository_owner }}/charts
     steps:
       - uses: actions/checkout@v7
