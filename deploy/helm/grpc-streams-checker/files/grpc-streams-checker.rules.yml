@@ -11,6 +11,10 @@
 # defaults assume intervalSeconds=30 and paging only after ~2-3 failed checks.
 # Streams checked less often than every few minutes (a per-stream
 # intervalSeconds) see the README, section Alerting.
+#
+# The threshold alerts say that a stream is broken now. The error budget
+# alerts at the end of the group say that failed checks are spending the
+# budget of an SLO; its target is one number, see SLO TARGET below.
 
 groups:
   - name: grpc-streams-checker
@@ -171,3 +175,127 @@ groups:
             Stream {{ $labels.stream }} ({{ $labels.dc }}) reported 10 minutes
             ago and has no series now; verify that a config rename or removal
             did not silently drop it from monitoring.
+
+      # ------------------------------------------------------------------
+      # Error budget (SLO) alerts, multiwindow and multi-burn-rate as in the
+      # Google SRE Workbook, chapter "Alerting on SLOs".
+      #
+      # SLI: the share of a stream's completed checks whose result is not
+      # "ok" (grpc_stream_check_total by result). A window with no completed
+      # checks gives no ratio, so it never alerts and never yields NaN.
+      #
+      # SLO TARGET: 99% of checks pass, so the error budget is 1% of checks
+      # (about 7 hours of failed checks in 30 days). To change the target,
+      # edit 0.99 in the next rule; every burn-rate alert follows it.
+      # ------------------------------------------------------------------
+      - record: grpc_stream:slo_error_budget:ratio
+        expr: vector(1 - 0.99)
+
+      # Share of failed checks per stream (by stream, method, addr, dc) over
+      # the windows the burn-rate alerts use.
+      - record: stream:grpc_stream_check_failures:ratio_rate5m
+        expr: >-
+          (
+            sum by (stream, method, addr, dc) (rate(grpc_stream_check_total{result!="ok"}[5m]))
+            or sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[5m])) * 0
+          )
+          / (sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[5m])) > 0)
+      - record: stream:grpc_stream_check_failures:ratio_rate30m
+        expr: >-
+          (
+            sum by (stream, method, addr, dc) (rate(grpc_stream_check_total{result!="ok"}[30m]))
+            or sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[30m])) * 0
+          )
+          / (sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[30m])) > 0)
+      - record: stream:grpc_stream_check_failures:ratio_rate1h
+        expr: >-
+          (
+            sum by (stream, method, addr, dc) (rate(grpc_stream_check_total{result!="ok"}[1h]))
+            or sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[1h])) * 0
+          )
+          / (sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[1h])) > 0)
+      - record: stream:grpc_stream_check_failures:ratio_rate2h
+        expr: >-
+          (
+            sum by (stream, method, addr, dc) (rate(grpc_stream_check_total{result!="ok"}[2h]))
+            or sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[2h])) * 0
+          )
+          / (sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[2h])) > 0)
+      - record: stream:grpc_stream_check_failures:ratio_rate6h
+        expr: >-
+          (
+            sum by (stream, method, addr, dc) (rate(grpc_stream_check_total{result!="ok"}[6h]))
+            or sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[6h])) * 0
+          )
+          / (sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[6h])) > 0)
+      - record: stream:grpc_stream_check_failures:ratio_rate1d
+        expr: >-
+          (
+            sum by (stream, method, addr, dc) (rate(grpc_stream_check_total{result!="ok"}[1d]))
+            or sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[1d])) * 0
+          )
+          / (sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[1d])) > 0)
+      - record: stream:grpc_stream_check_failures:ratio_rate3d
+        expr: >-
+          (
+            sum by (stream, method, addr, dc) (rate(grpc_stream_check_total{result!="ok"}[3d]))
+            or sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[3d])) * 0
+          )
+          / (sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[3d])) > 0)
+
+      # Page: the budget burns 14.4 times too fast over 1h (2% of a 30-day
+      # budget) or 6 times over 6h (5%), and the short window confirms that
+      # it is still burning. A stream that is down now pages through
+      # GrpcStreamDown, so this alert stays quiet while grpc_stream_up == 0.
+      - alert: GrpcStreamErrorBudgetBurnFast
+        expr: >-
+          (
+            (
+              stream:grpc_stream_check_failures:ratio_rate1h > 14.4 * scalar(grpc_stream:slo_error_budget:ratio)
+              and stream:grpc_stream_check_failures:ratio_rate5m > 14.4 * scalar(grpc_stream:slo_error_budget:ratio)
+            )
+            or
+            (
+              stream:grpc_stream_check_failures:ratio_rate6h > 6 * scalar(grpc_stream:slo_error_budget:ratio)
+              and stream:grpc_stream_check_failures:ratio_rate30m > 6 * scalar(grpc_stream:slo_error_budget:ratio)
+            )
+          )
+          unless on (stream, method, addr, dc) grpc_stream_up == 0
+        labels:
+          severity: critical
+        annotations:
+          summary: 'gRPC stream {{ $labels.stream }} is burning its error budget fast ({{ $value | humanizePercentage }} of checks failed)'
+          description: >-
+            {{ $value | humanizePercentage }} of the checks of
+            {{ $labels.stream }} on {{ $labels.addr }} ({{ $labels.dc }})
+            failed over the last hour or the last 6 hours, 14.4 or 6 times the
+            error budget, and the failures go on. At this pace the 30-day
+            budget is gone in about 2 or 5 days. The stream passes some checks
+            and fails others: look at
+            grpc_stream_check_total{stream="{{ $labels.stream }}"} by result.
+
+      # Ticket: the budget burns 3 times too fast over 1d (10% of a 30-day
+      # budget) or faster than it refills over 3d (10%), confirmed by the
+      # 2h or 6h window.
+      - alert: GrpcStreamErrorBudgetBurnSlow
+        expr: >-
+          (
+            stream:grpc_stream_check_failures:ratio_rate1d > 3 * scalar(grpc_stream:slo_error_budget:ratio)
+            and stream:grpc_stream_check_failures:ratio_rate2h > 3 * scalar(grpc_stream:slo_error_budget:ratio)
+          )
+          or
+          (
+            stream:grpc_stream_check_failures:ratio_rate3d > scalar(grpc_stream:slo_error_budget:ratio)
+            and stream:grpc_stream_check_failures:ratio_rate6h > scalar(grpc_stream:slo_error_budget:ratio)
+          )
+        labels:
+          severity: warning
+        annotations:
+          summary: 'gRPC stream {{ $labels.stream }} is spending its error budget ({{ $value | humanizePercentage }} of checks failed)'
+          description: >-
+            {{ $value | humanizePercentage }} of the checks of
+            {{ $labels.stream }} on {{ $labels.addr }} ({{ $labels.dc }})
+            failed over the last day or the last 3 days, 3 or 1 times the error
+            budget, and the last hours confirm it. The failures are too few or
+            too spread out to page, but the 30-day budget runs out if this goes
+            on.

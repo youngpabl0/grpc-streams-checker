@@ -208,3 +208,159 @@ tests:
               description: >-
                 No fully successful check (frames + validation) for failing
                 (dev) in over 5 minutes, and its last check failed.
+
+  # Error budget, fast burn. "flappy" fails every other check for 20
+  # minutes, then passes every check. Its last check passes, so
+  # GrpcStreamDown stays quiet; the burn-rate alert pages and resolves once
+  # the 5m and 30m windows hold no failures.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_up{stream="flappy", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '1x90'
+      - series: 'grpc_stream_check_total{stream="flappy", method="PriceStream", addr="x:1", dc="dev", result="ok"}'
+        values: '0+1x90'
+      - series: 'grpc_stream_check_total{stream="flappy", method="PriceStream", addr="x:1", dc="dev", result="timeout"}'
+        values: '0+1x20 20x70'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamErrorBudgetBurnFast
+              severity: critical
+              stream: flappy
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream flappy is burning its error budget fast (50% of checks failed)'
+              description: >-
+                50% of the checks of flappy on x:1 (dev) failed over the last
+                hour or the last 6 hours, 14.4 or 6 times the error budget, and
+                the failures go on. At this pace the 30-day budget is gone in
+                about 2 or 5 days. The stream passes some checks and fails
+                others: look at grpc_stream_check_total{stream="flappy"} by
+                result.
+      - eval_time: 60m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts: []
+
+  # Error budget, guards. "blip" passes two checks a minute for 2 hours,
+  # fails all six checks of 3 minutes, then passes again: the 5m and 30m
+  # windows burn, the 1h and 6h windows do not, so nothing pages. "down"
+  # fails every check and its last check failed: GrpcStreamDown covers it,
+  # the burn-rate alert must not page a second time.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_up{stream="blip", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '1x143'
+      - series: 'grpc_stream_check_total{stream="blip", method="PriceStream", addr="x:1", dc="dev", result="ok"}'
+        values: '0+2x119 238x2 240+2x20'
+      - series: 'grpc_stream_check_total{stream="blip", method="PriceStream", addr="x:1", dc="dev", result="error"}'
+        values: '0x119 2 4 6 6x20'
+      - series: 'grpc_stream_up{stream="down", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '0x143'
+      - series: 'grpc_stream_check_total{stream="down", method="PriceStream", addr="x:1", dc="dev", result="timeout"}'
+        values: '0+2x143'
+    alert_rule_test:
+      - eval_time: 124m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 130m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts: []
+    promql_expr_test:
+      - expr: stream:grpc_stream_check_failures:ratio_rate5m{stream="blip"} > 0.144
+        eval_time: 124m
+        exp_samples:
+          - labels: 'stream:grpc_stream_check_failures:ratio_rate5m{stream="blip", method="PriceStream", addr="x:1", dc="dev"}'
+            value: 0.5
+
+  # Error budget, slow burn. "leaky" is checked 20 times every 5 minutes
+  # and one of them fails: 5% of checks, 5 times the budget. Too slow to
+  # page, so only the ticket alert fires.
+  - interval: 5m
+    input_series:
+      - series: 'grpc_stream_check_total{stream="leaky", method="PriceStream", addr="x:1", dc="dev", result="ok"}'
+        values: '0+19x48'
+      - series: 'grpc_stream_check_total{stream="leaky", method="PriceStream", addr="x:1", dc="dev", result="validation_failed"}'
+        values: '0+1x48'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: GrpcStreamErrorBudgetBurnSlow
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamErrorBudgetBurnSlow
+              severity: warning
+              stream: leaky
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream leaky is spending its error budget (5% of checks failed)'
+              description: >-
+                5% of the checks of leaky on x:1 (dev) failed over the last day
+                or the last 3 days, 3 or 1 times the error budget, and the last
+                hours confirm it. The failures are too few or too spread out to
+                page, but the 30-day budget runs out if this goes on.
+
+  # Error budget, healthy and absent data. "healthy" passes every check and
+  # has a failure series that never moves; "fresh" never failed, so it has
+  # no failure series at all: both get a ratio of 0 and never alert.
+  # "paused" failed half its checks for 30 minutes, then stopped being
+  # checked: windows without checks give no ratio (no NaN) and no alert.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_check_total{stream="healthy", method="PriceStream", addr="x:1", dc="dev", result="ok"}'
+        values: '0+2x200'
+      - series: 'grpc_stream_check_total{stream="healthy", method="PriceStream", addr="x:1", dc="dev", result="timeout"}'
+        values: '0x200'
+      - series: 'grpc_stream_check_total{stream="fresh", method="PriceStream", addr="x:1", dc="dev", result="ok"}'
+        values: '0+2x200'
+      - series: 'grpc_stream_up{stream="paused", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '1x200'
+      - series: 'grpc_stream_check_total{stream="paused", method="PriceStream", addr="x:1", dc="dev", result="ok"}'
+        values: '0+1x30 30x170'
+      - series: 'grpc_stream_check_total{stream="paused", method="PriceStream", addr="x:1", dc="dev", result="timeout"}'
+        values: '0+1x30 30x170'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: GrpcStreamErrorBudgetBurnSlow
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamErrorBudgetBurnSlow
+              severity: warning
+              stream: paused
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream paused is spending its error budget (50% of checks failed)'
+              description: >-
+                50% of the checks of paused on x:1 (dev) failed over the last day
+                or the last 3 days, 3 or 1 times the error budget, and the last
+                hours confirm it. The failures are too few or too spread out to
+                page, but the 30-day budget runs out if this goes on.
+      - eval_time: 120m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 200m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts: []
+    promql_expr_test:
+      - expr: stream:grpc_stream_check_failures:ratio_rate1h{stream=~"healthy|fresh"}
+        eval_time: 120m
+        exp_samples:
+          - labels: 'stream:grpc_stream_check_failures:ratio_rate1h{stream="healthy", method="PriceStream", addr="x:1", dc="dev"}'
+            value: 0
+          - labels: 'stream:grpc_stream_check_failures:ratio_rate1h{stream="fresh", method="PriceStream", addr="x:1", dc="dev"}'
+            value: 0
+      - expr: stream:grpc_stream_check_failures:ratio_rate5m{stream="paused"}
+        eval_time: 120m
+        exp_samples: []
+      - expr: stream:grpc_stream_check_failures:ratio_rate30m{stream="paused"}
+        eval_time: 120m
+        exp_samples: []

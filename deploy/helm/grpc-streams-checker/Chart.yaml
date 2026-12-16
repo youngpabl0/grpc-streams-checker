@@ -4,8 +4,8 @@ apiVersion: v2
 name: grpc-streams-checker
 description: Synthetic monitoring for gRPC streams, with Prometheus metrics and ready-made alert rules.
 type: application
-version: 0.3.0
-appVersion: "2.1.0"
+version: 0.4.0
+appVersion: "2.2.0"
 home: https://github.com/youngpabl0/grpc-streams-checker
 sources:
   - https://github.com/youngpabl0/grpc-streams-checker
@@ -27,15 +27,15 @@ annotations:
     - name: Source
       url: https://github.com/youngpabl0/grpc-streams-checker
     - name: Configuration
-      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.1.0/README.md#configuration
+      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.2.0/README.md#configuration
   artifacthub.io/changes: |
+    - kind: added
+      description: Error budget alerts GrpcStreamErrorBudgetBurnFast (page) and GrpcStreamErrorBudgetBurnSlow (ticket), multiwindow and multi-burn-rate, with an SLO target of 99% of checks and the recording rules they use
     - kind: changed
-      description: Runs application version 2.1.0 (per-stream check interval, config reload, a JSON record of every check and a state-change webhook)
-    - kind: fixed
-      description: GrpcStreamNoRecentSuccess no longer fires for a stream whose last check passed; GrpcStreamStuttering prints the gap in plain milliseconds
+      description: Runs application version 2.2.0
   artifacthub.io/images: |
     - name: grpc-streams-checker
-      image: ghcr.io/youngpabl0/grpc-streams-checker:2.1.0
+      image: ghcr.io/youngpabl0/grpc-streams-checker:2.2.0
       platforms:
         - linux/amd64
         - linux/arm64

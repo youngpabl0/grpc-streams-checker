@@ -5,6 +5,48 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-16
+
+### Added
+- Error budget alerts next to the threshold alerts, by the multiwindow,
+  multi-burn-rate method of the Google SRE Workbook. The SLI is the share of
+  a stream's completed checks whose result is not `ok`
+  (`grpc_stream_check_total`). `GrpcStreamErrorBudgetBurnFast` (`critical`,
+  page) fires at 14.4 times the budget over 1h and 5m or 6 times over 6h and
+  30m; `GrpcStreamErrorBudgetBurnSlow` (`warning`, ticket) at 3 times over 1d
+  and 2h or once over 3d and 6h. They catch a stream that passes some checks
+  and fails others, which never stays down long enough for `GrpcStreamDown`.
+- Recording rules `stream:grpc_stream_check_failures:ratio_rate<window>` for
+  5m, 30m, 1h, 2h, 6h, 1d and 3d (by `stream`, `method`, `addr`, `dc`), and
+  `grpc_stream:slo_error_budget:ratio`, which holds the SLO target. A window
+  without completed checks gives no ratio, so it never alerts; a stream that
+  never failed gets 0.
+- The default SLO target is 99% of checks pass (a budget of about 7 hours of
+  failed checks in 30 days). For a stream checked every 30 seconds the fast
+  alert needs 18 failed checks in an hour, 2 of them in the last 5 minutes.
+  To change the target, edit `0.99` in `grpc_stream:slo_error_budget:ratio`.
+- README section "Error budget alerts": which alert fires for what, what the
+  default target means in failed checks, and how a per-stream
+  `intervalSeconds` changes it. promtool unit tests for the new rules.
+
+### Changed
+- Helm chart 0.4.0 with appVersion 2.2.0. The application itself is
+  unchanged; the release ships the new rules in the chart's PrometheusRule.
+
+### Upgrading from 2.1.0
+No breaking changes. What you may notice:
+1. With `prometheusRule.enabled`, the chart's PrometheusRule gains the two
+   error budget alerts and eight recording rules. Prometheus evaluates the
+   1d and 3d windows on every rule evaluation; with many streams, check the
+   rule evaluation time after the upgrade.
+2. If you copied the rules file into your own Prometheus, take the new one
+   from `deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`;
+   the threshold alerts are unchanged.
+3. `GrpcStreamErrorBudgetBurnFast` stays quiet while `grpc_stream_up == 0`,
+   so a stream that is down still pages once, through `GrpcStreamDown`. After
+   a long outage the fast burn alert can fire for a while after recovery;
+   inhibit it in Alertmanager if that is a second page for you.
+
 ## [2.1.0] - 2026-12-15
 
 ### Added

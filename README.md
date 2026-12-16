@@ -478,11 +478,72 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 ## Alerting
 
 Ready-made Prometheus rules ship in
-[`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): nine alerts with
-severities, `for:` windows, and runbook-style descriptions, copy-paste compatible with plain
-Prometheus `rule_files:` and with a prometheus-operator `PrometheusRule`.
+[`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): nine threshold
+alerts with severities, `for:` windows, and runbook-style descriptions, plus two error budget alerts
+and the recording rules they use, copy-paste compatible with plain Prometheus `rule_files:` and with
+a prometheus-operator `PrometheusRule`.
 
-The windows and thresholds assume checks every 30 seconds. For a stream with a long per-stream
+The two kinds of alerts answer different questions:
+
+- **Threshold alerts** (`GrpcStreamDown`, `GrpcStreamFirstFrameSlow`, `GrpcStreamStuttering`,
+  `GrpcStreamPayloadInvalid`, `GrpcStreamDataStale`, `GrpcStreamErrors`,
+  `GrpcStreamNoRecentSuccess`, `GrpcStreamsCheckerDead`, `GrpcStreamSeriesAbsent`): a stream or the
+  checker is broken now.
+- **Error budget alerts** (`GrpcStreamErrorBudgetBurnFast`, `GrpcStreamErrorBudgetBurnSlow`): failed
+  checks are spending the error budget of an SLO, even when no single failure lasts long enough for
+  a threshold alert, for example a stream that passes one check and fails the next.
+
+### Error budget alerts
+
+The SLI is the share of a stream's completed checks whose `result` is not `ok`, from
+`grpc_stream_check_total`. Recording rules `stream:grpc_stream_check_failures:ratio_rate<window>`
+keep it per stream (by `stream`, `method`, `addr`, `dc`) for the windows 5m, 30m, 1h, 2h, 6h, 1d and
+3d. A window in which a stream had no completed check gives no ratio, so it neither alerts nor
+yields NaN; a stream that never failed gets a ratio of 0.
+
+The alerts follow the multiwindow, multi-burn-rate method of the Google SRE Workbook (chapter
+"Alerting on SLOs"). A burn rate of 1 spends exactly the budget in 30 days.
+
+| Alert | Severity | Share of failed checks above | Long window | Short window |
+|---|---|---|---|---|
+| `GrpcStreamErrorBudgetBurnFast` | `critical` (page) | 14.4 x budget | 1h | 5m |
+| | | 6 x budget | 6h | 30m |
+| `GrpcStreamErrorBudgetBurnSlow` | `warning` (ticket) | 3 x budget | 1d | 2h |
+| | | 1 x budget | 3d | 6h |
+
+Both windows must be above the threshold. The long window decides that enough budget is gone, so a
+short burst of failures does not page; the short window makes the alert resolve soon after the
+failures stop.
+
+The default SLO target is **99% of checks pass**, so the budget is 1% of checks: about 7 hours of
+failed checks in 30 days. For a stream checked every 30 seconds (120 checks an hour) that means:
+
+| Alert condition | Failed checks needed |
+|---|---|
+| fast, 1h and 5m | 18 of the last 120 (9 minutes of failures) and 2 of the last 10 |
+| fast, 6h and 30m | 44 of the last 720 (22 minutes) and 4 of the last 60 |
+| slow, 1d and 2h | 87 of the last 2,880 (about 44 minutes) and 8 of the last 240 |
+| slow, 3d and 6h | 87 of the last 8,640 (about 44 minutes) and 8 of the last 720 |
+
+The target is one number in the rules file: edit `0.99` in the recording rule
+`grpc_stream:slo_error_budget:ratio` (`expr: vector(1 - 0.99)`); every burn-rate alert follows it.
+At 99.9% the fast alert would page on 2 failed checks in an hour, which is noise for a check every
+30 seconds. The Helm chart ships the file as it is; to run another target with the chart, turn
+`prometheusRule.enabled` off and load your edited copy of the file.
+
+The shares do not depend on the check interval, but the counts do: a stream with
+`intervalSeconds: 300` has 12 checks an hour, so 2 failed checks in an hour, 1 of them in the last
+5 minutes, already page.
+
+To avoid a double page, `GrpcStreamErrorBudgetBurnFast` stays quiet while the stream's last check
+failed (`grpc_stream_up == 0`): a stream that is down pages through `GrpcStreamDown`. After a long
+outage ends, the fast burn alert can still fire while the 5m or 30m window holds the last failures
+(up to 30 minutes); if that is a second page for you, inhibit it in Alertmanager while
+`GrpcStreamDown` fires for the same `stream`, or route it by `alertname`.
+
+### Streams checked less often
+
+The threshold alerts' windows assume checks every 30 seconds. For a stream with a long per-stream
 `intervalSeconds`:
 
 - `GrpcStreamNoRecentSuccess` fires only when the last check failed, so a stream that passes every
@@ -523,7 +584,7 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
 
 Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
 and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.3.0 -f my-values.yaml`.
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.4.0 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.
