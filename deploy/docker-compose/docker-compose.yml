@@ -14,6 +14,9 @@
 #   Envoy       http://localhost:8080   (grpc-web in front of demo-healthy)
 #
 #   docker compose down -v   # stop and remove everything
+#
+# Grafana Alloy variant (Alloy scrapes the checker, Prometheus only receives
+# remote write): see docker-compose.alloy.yml.
 
 name: grpc-streams-checker-demo
 

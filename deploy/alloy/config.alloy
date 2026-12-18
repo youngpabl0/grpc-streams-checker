@@ -1,0 +1,27 @@
+// Copyright 2026 Daniil Romashov
+// SPDX-License-Identifier: Apache-2.0
+//
+// Grafana Alloy scrapes the checker and sends the samples to any endpoint
+// that accepts Prometheus remote write. The demo stack mounts this file as is
+// (deploy/docker-compose/docker-compose.alloy.yml). To use it elsewhere,
+// change the target address and the remote write URL below.
+
+prometheus.scrape "grpc_streams_checker" {
+	// host:port where the checker serves /metrics.
+	targets = [{"__address__" = "checker:4777"}]
+
+	// Same job label as the bundled Prometheus config.
+	job_name        = "grpc-streams-checker"
+	scrape_interval = "15s"
+
+	forward_to = [prometheus.remote_write.default.receiver]
+}
+
+prometheus.remote_write "default" {
+	endpoint {
+		// Any endpoint that accepts Prometheus remote write; in the demo, the
+		// Prometheus started with --web.enable-remote-write-receiver. Add a
+		// basic_auth block or bearer_token here if it needs credentials.
+		url = "http://prometheus:9090/api/v1/write"
+	}
+}

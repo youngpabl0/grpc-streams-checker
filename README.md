@@ -117,6 +117,9 @@ rule), and one flaky server (`flaky_quotes`) that cycles through normal, slow, b
 `UNAVAILABLE` every 3 minutes, so failures and recoveries show up on the graphs. Stop it with
 `docker compose down -v`.
 
+To have [Grafana Alloy](#grafana-alloy) scrape the checker instead of Prometheus, start the stack with
+`docker compose -f docker-compose.yml -f docker-compose.alloy.yml up --build`.
+
 The dashboard JSON lives in
 [`deploy/grafana/grpc-streams-checker-dashboard.json`](deploy/grafana/grpc-streams-checker-dashboard.json)
 and imports into any Grafana as is (Dashboards > New > Import; pick your Prometheus data source in
@@ -553,6 +556,34 @@ The threshold alerts' windows assume checks every 30 seconds. For a stream with 
   windows, which hold one check or none of such a stream. Raise those windows if you rely on them.
 - `GrpcStreamsCheckerDead` expects some check to complete every 2 minutes: keep at least one stream
   checked more often than that, or raise its threshold.
+
+## Grafana Alloy
+
+[`deploy/alloy/config.alloy`](deploy/alloy/config.alloy) is a Grafana Alloy config that scrapes the
+checker every 15 seconds (`prometheus.scrape`) and sends the samples to one remote write endpoint
+(`prometheus.remote_write`). The series carry `job="grpc-streams-checker"`, as with the bundled
+Prometheus config, so the alert rules and the dashboard work without changes.
+
+To use it, copy the file and change two values: the target address (`checker:4777`) to where your
+checker listens, and the `url` to your remote write endpoint. If the endpoint needs credentials, add a
+`basic_auth` block or `bearer_token` to the `endpoint` block; see the
+[`prometheus.remote_write` reference](https://grafana.com/docs/alloy/latest/reference/components/prometheus/prometheus.remote_write/).
+A Prometheus server accepts remote write only when started with `--web.enable-remote-write-receiver`.
+In Kubernetes, Alloy can scrape the chart's ServiceMonitor (`serviceMonitor.enabled=true`) with the
+[`prometheus.operator.servicemonitors`](https://grafana.com/docs/alloy/latest/reference/components/prometheus/prometheus.operator.servicemonitors/)
+component instead of a static target.
+
+The demo stack runs the same file:
+
+```bash
+cd deploy/docker-compose
+docker compose -f docker-compose.yml -f docker-compose.alloy.yml up --build
+docker compose -f docker-compose.yml -f docker-compose.alloy.yml down -v   # stop
+```
+
+In this variant Alloy scrapes the checker and Prometheus does not, so every sample is stored once.
+Prometheus receives remote write, evaluates the alert rules and serves Grafana as before. Its
+Targets page is empty; the `up` series for the checker comes from Alloy.
 
 ## Docker
 

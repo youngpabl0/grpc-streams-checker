@@ -1,0 +1,42 @@
+# Copyright 2026 Daniil Romashov
+# SPDX-License-Identifier: Apache-2.0
+#
+# Demo stack variant: Grafana Alloy scrapes the checker with
+# ../alloy/config.alloy and remote-writes to Prometheus. Prometheus only
+# receives samples and evaluates the repository's rules; it does not scrape
+# the checker itself, so no sample is stored twice. Grafana is unchanged.
+#
+#   cd deploy/docker-compose
+#   docker compose -f docker-compose.yml -f docker-compose.alloy.yml up --build
+#
+#   docker compose -f docker-compose.yml -f docker-compose.alloy.yml down -v
+
+services:
+  alloy:
+    image: grafana/alloy:v1.23.0
+    restart: unless-stopped
+    volumes:
+      - ../alloy/config.alloy:/etc/alloy/config.alloy:ro
+    depends_on:
+      - checker
+      - prometheus
+
+  prometheus:
+    # Replaces the whole command list of docker-compose.yml.
+    command:
+      - --config.file=/etc/prometheus/prometheus.receive.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=2d
+      - --web.enable-remote-write-receiver
+    configs:
+      - source: prometheus-receive
+        target: /etc/prometheus/prometheus.receive.yml
+
+# prometheus.yml without the scrape of the checker.
+configs:
+  prometheus-receive:
+    content: |
+      global:
+        evaluation_interval: 15s
+      rule_files:
+        - /etc/prometheus/rules/*.yml

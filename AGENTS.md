@@ -8,7 +8,7 @@ Instructions for AI coding agents and human contributors. [CONTRIBUTING.md](CONT
 - `test/`: `node:test` suites (`*.integration.test.js` start a real in-process gRPC server), proto fixtures in `test/fixtures/`, promtool unit tests of the alert rules in `grpc-streams-checker.rules.test.yml`.
 - `examples/`: `demo-server.js` and `price.proto`; `streams.example.json` in the root is the quick start config.
 - `deploy/helm/grpc-streams-checker/`: the Helm chart; `files/grpc-streams-checker.rules.yml` holds the alert rules.
-- `deploy/docker-compose/`: demo stack (demo servers, checker, Prometheus, Grafana). `deploy/grafana/`: standalone dashboard JSON. `docs/`: README screenshot.
+- `deploy/docker-compose/`: demo stack (demo servers, checker, Prometheus, Grafana); `docker-compose.alloy.yml` is the Grafana Alloy variant. `deploy/alloy/config.alloy`: Grafana Alloy example, mounted by that variant. `deploy/grafana/`: standalone dashboard JSON. `docs/`: README screenshot.
 
 ## Commands
 
@@ -26,7 +26,7 @@ cp streams.example.json streams.json
 node src/index.js --once
 ```
 
-Demo stack: `cd deploy/docker-compose && docker compose up --build`; stop with `docker compose down -v`.
+Demo stack: `cd deploy/docker-compose && docker compose up --build`; stop with `docker compose down -v`. Alloy variant: add `-f docker-compose.yml -f docker-compose.alloy.yml` to both commands.
 
 Chart and alert rules, as CI runs them (CI takes `promtool` from the `prom/prometheus:v3.16.0` image; rendering needs `yq`; delete `rendered.rules.yml` afterwards, git does not ignore it):
 
@@ -40,10 +40,16 @@ promtool check rules rendered.rules.yml
 promtool test rules test/grpc-streams-checker.rules.test.yml
 ```
 
+The Alloy example, as CI checks it:
+
+```bash
+docker run --rm -v "$PWD":/w -w /w grafana/alloy:v1.23.0 validate deploy/alloy/config.alloy
+```
+
 ## Keep green before a push
 
 - CI job `build` on Node 22, 24 and 26: `npm ci`, `npm run lint`, `npm test`. `npm test` also runs the fresh-clone quick start (`test/example-configs.test.js`), so a broken example fails it.
-- CI job `helm`: the chart and alert rule commands above.
+- CI job `helm`: the chart and alert rule commands above, and `alloy validate` of the Alloy example.
 
 ## Conventions
 

@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Grafana Alloy example in `deploy/alloy/config.alloy`: Alloy scrapes the
+  checker and sends the samples to a Prometheus remote write endpoint, with
+  the same `job` label, so the alert rules and the dashboard work unchanged.
+  The demo stack runs it with
+  `docker compose -f docker-compose.yml -f docker-compose.alloy.yml up --build`,
+  where Prometheus only receives remote write and no longer scrapes the
+  checker itself. README section "Grafana Alloy".
+
 ## [2.2.0] - 2026-12-16
 
 ### Added
