@@ -101,11 +101,13 @@ function loadConfig(configPath, env = process.env) {
     const streamNumbers = [
       ['timeoutMs', false, MAX_TIMER_MS], ['minFrames', true, Infinity],
       ['requestDelayMs', false, MAX_TIMER_MS], ['intervalSeconds', false, MAX_TIMER_MS / 1000],
+      ['maxFirstFrameMs', false, MAX_TIMER_MS], ['maxGapMs', false, MAX_TIMER_MS],
     ];
     for (const [key, integer, max] of streamNumbers) {
       const problem = s[key] === undefined ? null : numberProblem(s[key], integer, max);
       if (problem) problems.push(`${tag}: "${key}" ${problem}, got ${JSON.stringify(s[key])}`);
     }
+    const budgetMs = s.timeoutMs || cfg.firstFrameTimeoutMs;
     // Frames for client-streaming and bidirectional methods (the method decides at run time).
     for (const key of ['requests', 'teardown']) {
       const list = s[key];
@@ -120,7 +122,6 @@ function loadConfig(configPath, env = process.env) {
       problems.push(`${tag}: "requestDelayMs" needs "requests" (the delay goes between their frames)`);
     } else if (Array.isArray(s.requests) && typeof s.requestDelayMs === 'number') {
       const sendMs = (s.requests.length - 1) * s.requestDelayMs;
-      const budgetMs = s.timeoutMs || cfg.firstFrameTimeoutMs;
       if (sendMs >= budgetMs) {
         problems.push(`${tag}: sending "requests" ${s.requestDelayMs} ms apart takes ${sendMs} ms, not less than the ${budgetMs} ms check budget`);
       }
@@ -145,6 +146,35 @@ function loadConfig(configPath, env = process.env) {
       }
       if (s.reflection === true) {
         problems.push(`${tag}: "transport": "grpc-web" needs a "proto" file; server reflection is not available over grpc-web`);
+      }
+    }
+    // Per-check timing and content assertions; all off unless set.
+    if (typeof s.maxFirstFrameMs === 'number' && s.maxFirstFrameMs >= budgetMs) {
+      problems.push(`${tag}: "maxFirstFrameMs" ${s.maxFirstFrameMs} must be below the ${budgetMs} ms check budget ("timeoutMs"), or a slow first frame ends as a timeout`);
+    }
+    const expect = isObject(s.expect) ? s.expect : {};
+    const { changes, range } = expect;
+    if (changes !== undefined && !(Array.isArray(changes) && changes.length > 0 && changes.every((p) => typeof p === 'string' && p))) {
+      problems.push(`${tag}: expect.changes must be a non-empty array of field paths like ["seq", "ts"]`);
+    }
+    const minFrames = s.minFrames || cfg.minFrames;
+    for (const [key, set] of [['maxGapMs', s.maxGapMs !== undefined], ['expect.changes', changes !== undefined]]) {
+      if (set && minFrames < 2) {
+        problems.push(`${tag}: "${key}" compares frames with each other and needs "minFrames" of 2 or more, got ${minFrames}`);
+      }
+    }
+    if (range !== undefined) {
+      if (!isObject(range)) {
+        problems.push(`${tag}: expect.range must be an object like { "price": { "min": 0, "max": 1000000 } }`);
+      } else {
+        for (const [field, b] of Object.entries(range)) {
+          const bad = (v) => v !== undefined && (typeof v !== 'number' || !Number.isFinite(v));
+          if (!isObject(b) || (b.min === undefined && b.max === undefined) || bad(b.min) || bad(b.max)) {
+            problems.push(`${tag}: expect.range."${field}" must be an object with a numeric "min", "max" or both`);
+          } else if (b.min > b.max) {
+            problems.push(`${tag}: expect.range."${field}" has "min" ${b.min} above "max" ${b.max}`);
+          }
+        }
       }
     }
     if (s.freshness !== undefined) {

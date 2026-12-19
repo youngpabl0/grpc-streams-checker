@@ -16,7 +16,7 @@ on:
       app_ref:
         description: 'Release tag to build the image from (the image tag is this without the leading v)'
         required: true
-        default: 'v2.2.0'
+        default: 'v2.3.0'
       push_chart:
         description: 'Also package and push the Helm chart from the branch this run starts on'
         type: boolean

@@ -8,7 +8,9 @@
 # Drop this file into your Prometheus `rule_files:` (or a PrometheusRule CRD if you
 # run prometheus-operator: the `groups:` block below is copy-paste compatible).
 # Tune the thresholds and `for:` durations to your latency/interval budgets:
-# defaults assume intervalSeconds=30 and paging only after ~2-3 failed checks.
+# defaults assume intervalSeconds=30. GrpcStreamDown fires after 2 minutes of
+# failed checks: at least 5 checks in a row at that interval, 6 when the first
+# failure falls between two rule evaluations (see the rules unit tests).
 # Streams checked less often than every few minutes (a per-stream
 # intervalSeconds) see the README, section Alerting.
 #
@@ -21,7 +23,8 @@ groups:
     rules:
       # ------------------------------------------------------------------
       # The failure every other probe misses: the stream is not serving
-      # valid data (no frames, too few frames, or payloads failed validation).
+      # valid data (no frames, too few frames, a first frame or a gap over the
+      # stream's limits, or payloads failed validation).
       # ------------------------------------------------------------------
       - alert: GrpcStreamDown
         expr: grpc_stream_up == 0
@@ -33,7 +36,8 @@ groups:
           description: >-
             Stream {{ $labels.stream }} on {{ $labels.addr }} ({{ $labels.dc }})
             failed its last checks for 2 minutes: no frames, fewer frames than
-            required, or payload validation failures. Check
+            required, a first frame or a gap over the stream's limits, or
+            payload validation failures. Check
             grpc_stream_check_total{stream="{{ $labels.stream }}"} by result
             for the exact failure mode.
 

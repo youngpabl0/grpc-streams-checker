@@ -20,7 +20,7 @@ const up = new client.Gauge({
 
 const checkTotal = new client.Counter({
   name: 'grpc_stream_check_total',
-  help: 'Total stream checks, by result (ok|timeout|insufficient_frames|validation_failed|stale|error).',
+  help: 'Total stream checks, by result (ok|timeout|insufficient_frames|slow_first_frame|frame_gap|validation_failed|stale|error).',
   labelNames: ['stream', 'method', 'addr', 'dc', 'result'],
   registers: [register],
 });

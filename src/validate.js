@@ -12,6 +12,9 @@
  *                  (e.g. ["price", "meta.ts"]).
  *   expect.match:  object of dotted path -> expected value. String values
  *                  starting and ending with "/" are treated as regexes.
+ *   expect.range:  object of dotted path -> { min, max } (either bound may be
+ *                  left out). The value must be a finite number or a numeric
+ *                  string (int64 fields arrive as strings) within the bounds.
  *
  * @param {object} frame decoded protobuf message (plain object)
  * @param {object} [expect] validation rules from the stream config
@@ -36,6 +39,15 @@ function validateFrame(frame, expect) {
       }
     } else if (String(actual) !== String(expected)) {
       return { ok: false, rule: 'mismatch', detail: `field "${path}"="${actual}" != "${expected}"` };
+    }
+  }
+
+  for (const [path, { min, max }] of Object.entries(rules.range || {})) {
+    const actual = dig(frame, path);
+    const n = typeof actual === 'number' || (typeof actual === 'string' && actual.trim() !== '') ? Number(actual) : NaN;
+    if (!Number.isFinite(n) || n < min || n > max) {
+      const bounds = [min !== undefined && `>= ${min}`, max !== undefined && `<= ${max}`].filter(Boolean).join(' and ');
+      return { ok: false, rule: 'out_of_range', detail: `field "${path}"=${JSON.stringify(actual)} is not a number ${bounds}` };
     }
   }
 

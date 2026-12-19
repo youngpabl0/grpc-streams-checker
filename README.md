@@ -43,15 +43,18 @@ For every stream in your config, on every run, the checker:
    or [over grpc-web](#grpc-web-checks) like a browser; a
    [bidirectional or client-side stream](#bidirectional-and-client-streaming-checks) also gets the
    request frames you configure;
-3. **collects `minFrames` frames** (default 1; set 3–5 to verify *sustained* flow, not just a first burp)
-   within the time budget, measuring time-to-first-frame and the largest inter-frame gap;
-4. **validates every frame's payload** against your rules: required fields, exact matches, regexes;
-   with a `freshness` rule it also checks that the timestamp inside each frame is recent;
+3. **collects `minFrames` frames** (default 1; set 3 to 5 to verify *sustained* flow, not just a first burp)
+   within the time budget, measuring time-to-first-frame and the largest inter-frame gap, and
+   [enforcing limits on both](#timing-and-content-assertions) if you set them;
+4. **validates every frame's payload** against your rules: required fields, exact matches, regexes,
+   numeric ranges, fields that must change from frame to frame; with a `freshness` rule it also
+   checks that the timestamp inside each frame is recent;
 5. **cancels the stream** (a bidirectional stream gets its teardown frames and a half-close instead)
    and writes the outcome to Prometheus metrics.
 
 One bad stream never fails the run; every failure mode gets its own result label:
-`ok` · `timeout` · `insufficient_frames` · `validation_failed` · `stale` · `error` (with the gRPC status code).
+`ok` · `timeout` · `insufficient_frames` · `slow_first_frame` · `frame_gap` · `validation_failed` ·
+`stale` · `error` (with the gRPC status code).
 
 ## What it looks like
 
@@ -162,6 +165,8 @@ the variable at the top).
       // "transport": "grpc-web",          // call through a grpc-web proxy over HTTP (default "grpc")
       "minFrames": 3,                      // per-stream override
       "timeoutMs": 10000,                  // per-stream override
+      // "maxFirstFrameMs": 2000,          // first frame later than this -> result: slow_first_frame
+      // "maxGapMs": 3000,                 // gap between frames over this -> result: frame_gap
       "intervalSeconds": 300,              // per-stream override: check this stream every 5 minutes
       "addr": "other-host:443",            // per-stream override
       "tls": true,                         // per-stream override
@@ -169,6 +174,8 @@ the variable at the top).
         "fields": ["symbol", "price", "ts"],      // must exist & be non-empty
         "match": { "symbol": "BTCUSD" }           // exact match…
         // "match": { "symbol": "/^BTC/" }        // …or /regex/
+        // "range": { "price": { "min": 0 } },    // numeric bounds
+        // "changes": ["ts"]                      // must change within a check
       },
       "freshness": {                       // optional: data must be recent
         "field": "ts",                     // dotted path to the frame's timestamp
@@ -179,6 +186,14 @@ the variable at the top).
   ]
 }
 ```
+
+`firstFrameTimeoutMs` (per stream: `timeoutMs`) is the budget for the whole check: it covers all
+`minFrames` frames, not only the first one. Set it above the expected time to the first frame plus
+(`minFrames` - 1) times the longest normal gap between frames, with margin. A quiet but healthy
+stream that sends a frame every 2 seconds needs more than 8 seconds plus the first-frame time for
+`minFrames: 5`; with `timeoutMs: 3000` it fails every check with `insufficient_frames`. To bound
+the first frame or the gaps on their own, use [`maxFirstFrameMs` and
+`maxGapMs`](#timing-and-content-assertions).
 
 ### Bidirectional and client-streaming checks
 
@@ -326,7 +341,7 @@ same fields, `null` where the check measured nothing:
 | Field | Meaning |
 |---|---|
 | `stream`, `method`, `addr`, `dc` | the metric labels of the stream |
-| `result` | `ok`/`timeout`/`insufficient_frames`/`validation_failed`/`stale`/`error` |
+| `result` | `ok`/`timeout`/`insufficient_frames`/`slow_first_frame`/`frame_gap`/`validation_failed`/`stale`/`error` |
 | `code` | gRPC status code of a failed call (`UNAVAILABLE`, ...) |
 | `frames` | frames received |
 | `firstFrameMs`, `maxGapMs` | time to first frame and largest gap between frames, ms |
@@ -386,6 +401,46 @@ the checker's clock:
 Try it: `node examples/demo-server.js --stale` keeps sending one cached tick stamped a minute before
 the server started; the `price_stream` in `streams.example.json` has a 10-second freshness rule and
 reports `stale`. The alert `GrpcStreamDataStale` fires on repeated stale checks.
+
+### Timing and content assertions
+
+Four optional per-stream settings turn what a check measures into pass or fail. All are off
+unless set:
+
+```json
+{
+  "name": "price_stream",
+  "minFrames": 5,
+  "timeoutMs": 3000,
+  "maxFirstFrameMs": 1000,
+  "maxGapMs": 1500,
+  "expect": {
+    "changes": ["seq", "ts"],
+    "range": { "price": { "min": 0, "max": 1000000 } }
+  }
+}
+```
+
+- `maxFirstFrameMs`: the first frame must arrive within this many ms, else `result="slow_first_frame"`.
+  Use it when a slow start matters before the whole budget runs out. A stream with no frame at all
+  still ends with `timeout`. Must be below `timeoutMs`.
+- `maxGapMs`: no two consecutive frames may be further apart, else `result="frame_gap"` (checked when
+  the later frame arrives). Use it for streams with a steady cadence; a stream that goes silent for
+  good still ends with `insufficient_frames` or `timeout`.
+- `expect.changes`: each listed field (dotted path) must take at least two different values among
+  the frames of one check, else `result="validation_failed"` with `rule="frozen"`. Use it for
+  sequence numbers, timestamps and other fields that change with every frame: a field that may
+  legitimately stay the same for the length of a check (a price in a quiet market) raises a false
+  alarm.
+- `expect.range`: each listed field must be a number within `min` and `max` (either may be left
+  out), else `result="validation_failed"` with `rule="out_of_range"`; a value that is not a number
+  fails too. int64 fields, which arrive as strings, are compared as numbers.
+
+`maxGapMs` and `expect.changes` compare frames, so they need `minFrames` of 2 or more; a
+client-streaming call has one response, so there they end the check with `result="error"`, while
+`maxFirstFrameMs` and `expect.range` apply to its response. The measured time to first frame and
+gap stay in the metrics and the check log for `slow_first_frame` and `frame_gap` checks. A bad
+value stops the checker with exit code 2 and names the setting.
 
 ### Server reflection (no `.proto` files)
 
@@ -467,13 +522,13 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 | Metric | Type | Meaning |
 |---|---|---|
 | `grpc_stream_up` | gauge | 1 = last check passed (frames arrived **and** payloads valid) |
-| `grpc_stream_check_total{result}` | counter | checks by outcome: `ok`/`timeout`/`insufficient_frames`/`validation_failed`/`stale`/`error` |
+| `grpc_stream_check_total{result}` | counter | checks by outcome: `ok`/`timeout`/`insufficient_frames`/`slow_first_frame`/`frame_gap`/`validation_failed`/`stale`/`error` |
 | `grpc_stream_error_total{code}` | counter | failures by gRPC status code (`UNAVAILABLE`, `DEADLINE_EXCEEDED`, …) |
 | `grpc_stream_first_frame_duration_seconds` | histogram | time to first frame of every check that got a frame (percentiles over time) |
 | `grpc_stream_max_inter_frame_ms` | gauge | worst gap between frames within the last check (sustained-flow health); absent after a check with fewer than two frames |
 | `grpc_stream_frames_last_check` | gauge | frames received in the last check |
 | `grpc_stream_frames_total` | counter | frames received, ever |
-| `grpc_stream_validation_fail_total{rule}` | counter | payload failures: `missing_field`/`mismatch`/`invalid_timestamp` |
+| `grpc_stream_validation_fail_total{rule}` | counter | payload failures: `missing_field`/`mismatch`/`out_of_range`/`frozen`/`invalid_timestamp` |
 | `grpc_stream_data_age_seconds` | gauge | largest age of the data in the frames of the last check (streams with a `freshness` rule); absent after a check that measured no data age |
 | `grpc_stream_last_success_timestamp_seconds` | gauge | when this stream last fully passed |
 | `grpc_stream_last_run_timestamp_seconds` | gauge | when the checker last completed a check of any stream |
@@ -495,6 +550,13 @@ The two kinds of alerts answer different questions:
 - **Error budget alerts** (`GrpcStreamErrorBudgetBurnFast`, `GrpcStreamErrorBudgetBurnSlow`): failed
   checks are spending the error budget of an SLO, even when no single failure lasts long enough for
   a threshold alert, for example a stream that passes one check and fails the next.
+
+`GrpcStreamDown` (`grpc_stream_up == 0` for 2 minutes) fires after at least 5 failed checks in a row
+at the default 30-second interval, 6 when the first failure falls between two rule evaluations.
+Per-stream limits in the config ([`maxFirstFrameMs`, `maxGapMs`](#timing-and-content-assertions))
+fail the check itself, so `GrpcStreamDown` and the error budget alerts react to a slow first frame or
+a gap on that stream; `GrpcStreamFirstFrameSlow` and `GrpcStreamStuttering` keep one global
+threshold for all streams.
 
 ### Error budget alerts
 
@@ -615,7 +677,7 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
 
 Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
 and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.4.0 -f my-values.yaml`.
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.5.0 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.

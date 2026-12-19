@@ -57,6 +57,25 @@ test('a failed check reports what it measured itself: the data age of a stale fr
   assert.deepEqual((await series('grpc_stream_data_age_seconds')).map((v) => v.value), [60]);
 });
 
+test('slow_first_frame and frame_gap checks keep what they measured: the first-frame time and the gap', async () => {
+  const firstFrameCount = async () => (await series('grpc_stream_first_frame_duration_seconds'))
+    .find((v) => v.metricName === 'grpc_stream_first_frame_duration_seconds_count').value;
+  metrics.recordCheck(labels, result());
+  const before = await firstFrameCount();
+  metrics.recordCheck(labels, result({
+    result: 'slow_first_frame', firstFrameMs: 2100, maxGapMs: 0, frames: 1, error: 'first frame after 2100ms', dataAgeSeconds: null,
+  }));
+  assert.equal(await firstFrameCount(), before + 1);
+  assert.deepEqual(await series('grpc_stream_max_inter_frame_ms'), []);
+  assert.deepEqual((await series('grpc_stream_up')).map((v) => v.value), [0]);
+
+  metrics.recordCheck(labels, result({ result: 'frame_gap', maxGapMs: 2500, frames: 3, error: '2500ms between frames 2 and 3' }));
+  assert.deepEqual((await series('grpc_stream_max_inter_frame_ms')).map((v) => v.value), [2500]);
+  const byResult = (await metrics.register.getSingleMetric('grpc_stream_check_total').get()).values
+    .filter((v) => v.labels.stream === labels.stream && ['slow_first_frame', 'frame_gap'].includes(v.labels.result));
+  assert.equal(byResult.length, 2);
+});
+
 test('the gauge grpc_stream_first_frame_ms is gone; the histogram replaces it', async () => {
   assert.equal(metrics.register.getSingleMetric('grpc_stream_first_frame_ms'), undefined);
   assert.ok(metrics.register.getSingleMetric('grpc_stream_first_frame_duration_seconds'));

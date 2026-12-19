@@ -161,9 +161,10 @@ test('every check logs one record with a fixed set of fields', async (t) => {
   const lines = [];
   mock.method(logger, 'info', (obj) => { if (obj && obj.result) lines.push(obj); });
   mock.method(logger, 'warn', (obj) => { if (obj && obj.result) lines.push(obj); });
-  const file = tmpConfig({ addr: 'x:1', dc: 'hooklog', streams: [stream('a'), stream('b')] });
-  run(t, file, { a: [OK], b: [DOWN] });
-  await waitFor(() => lines.length === 2);
+  const file = tmpConfig({ addr: 'x:1', dc: 'hooklog', streams: [stream('a'), stream('b'), stream('c')] });
+  const GAP = { ...OK, result: 'frame_gap', maxGapMs: 2500, error: '2500ms between frames 2 and 3, limit 1000ms' };
+  run(t, file, { a: [OK], b: [DOWN], c: [GAP] });
+  await waitFor(() => lines.length === 3);
   const fields = ['stream', 'method', 'addr', 'dc', 'result', 'code', 'frames', 'firstFrameMs', 'maxGapMs', 'dataAgeSeconds', 'durationMs', 'failedRule', 'error'];
   for (const line of lines) {
     assert.deepEqual(Object.keys(line).sort(), [...fields].sort());
@@ -172,6 +173,8 @@ test('every check logs one record with a fixed set of fields', async (t) => {
   const b = lines.find((l) => l.stream === 'b');
   assert.equal(b.code, 'UNAVAILABLE');
   assert.equal(lines.find((l) => l.stream === 'a').dataAgeSeconds, null);
+  const c = lines.find((l) => l.stream === 'c');
+  assert.deepEqual([c.result, c.maxGapMs], ['frame_gap', 2500]);
 });
 
 test('config: webhook url and headers are validated and expand env vars, problems hide the values', () => {

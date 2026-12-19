@@ -4,7 +4,8 @@
  *
  * Integration tests: spin up a real in-process gRPC server (the same proto the
  * demo uses) and run checkStream against it, covering every result the checker
- * can produce: ok, timeout, insufficient_frames, validation_failed, stale, error,
+ * can produce: ok, timeout, insufficient_frames, slow_first_frame, frame_gap,
+ * validation_failed, stale, error,
  * for server-streaming, bidirectional and client-streaming methods.
  */
 'use strict';
@@ -48,12 +49,20 @@ function priceStream(call) {
     return;
   }
 
-  // default: healthy, a frame every 20ms
-  const timer = setInterval(() => {
-    call.write({ symbol: mode, price: 100 + Math.random(), ts: Date.now() });
-  }, 20);
-  call.on('cancelled', () => clearInterval(timer));
-  call.on('error', () => clearInterval(timer));
+  // default: healthy, a frame every 20ms. SLOW_FIRST: the first frame after 400ms;
+  // GAP: 300ms between frames 2 and 3; FROZEN: the price never changes;
+  // NEGATIVE: a price of -1.
+  let n = 0;
+  let timer;
+  const next = () => {
+    n += 1;
+    const price = { FROZEN: 1, NEGATIVE: -1 }[mode] ?? 100 + Math.random();
+    call.write({ symbol: mode, price, ts: Date.now() });
+    timer = setTimeout(next, mode === 'GAP' && n === 2 ? 300 : 20);
+  };
+  timer = setTimeout(next, mode === 'SLOW_FIRST' ? 400 : 20);
+  call.on('cancelled', () => clearTimeout(timer));
+  call.on('error', () => clearTimeout(timer));
 }
 
 // Bidirectional: the first symbol of the stream's first message keys a log of
@@ -295,4 +304,92 @@ test('"requests" on a server-streaming method and "teardown" on a client stream 
   const client = await checkStream(recordDef([tick('A')], { teardown: [tick('B')] }), opts());
   assert.equal(client.result, 'error');
   assert.match(client.error, /"teardown" needs a bidirectional method/);
+});
+
+test('maxFirstFrameMs: a first frame later than the limit -> slow_first_frame with the measured time', async () => {
+  const out = await checkStream(streamDef('SLOW_FIRST', { maxFirstFrameMs: 200 }), opts({ minFrames: 3 }));
+  assert.equal(out.result, 'slow_first_frame');
+  assert.equal(out.frames, 1);
+  assert.ok(out.firstFrameMs >= 400, `firstFrameMs=${out.firstFrameMs}`);
+  assert.match(out.error, /first frame after \d+ms, limit 200ms/);
+  assert.equal(out.failedRule, null);
+});
+
+test('maxFirstFrameMs: a first frame within the limit passes; without the limit the slow stream passes too', async () => {
+  const within = await checkStream(streamDef('SLOW_FIRST', { maxFirstFrameMs: 1000 }), opts({ minFrames: 3 }));
+  assert.equal(within.result, 'ok', within.error);
+  const unset = await checkStream(streamDef('SLOW_FIRST'), opts({ minFrames: 3 }));
+  assert.equal(unset.result, 'ok', unset.error);
+});
+
+test('maxFirstFrameMs: a stream with no frame at all still ends with timeout', async () => {
+  const out = await checkStream(streamDef('SILENT', { maxFirstFrameMs: 100 }), opts({ timeoutMs: 400 }));
+  assert.equal(out.result, 'timeout');
+});
+
+test('maxGapMs: a gap over the limit -> frame_gap, though minFrames fits in the budget', async () => {
+  const unset = await checkStream(streamDef('GAP'), opts({ minFrames: 5 }));
+  assert.equal(unset.result, 'ok', unset.error);
+  assert.ok(unset.maxGapMs >= 300, `maxGapMs=${unset.maxGapMs}`);
+
+  const out = await checkStream(streamDef('GAP', { maxGapMs: 150 }), opts({ minFrames: 5 }));
+  assert.equal(out.result, 'frame_gap');
+  assert.equal(out.frames, 3);
+  assert.ok(out.maxGapMs >= 300, `maxGapMs=${out.maxGapMs}`);
+  assert.match(out.error, /\d+ms between frames 2 and 3, limit 150ms/);
+  const steady = await checkStream(streamDef('OK', { maxGapMs: 150 }), opts({ minFrames: 5 }));
+  assert.equal(steady.result, 'ok', steady.error);
+});
+
+test('expect.changes: a field with one value in every frame -> validation_failed / frozen', async () => {
+  const out = await checkStream(
+    streamDef('FROZEN', { expect: { fields: ['price', 'ts'], changes: ['ts', 'price'] }, freshness: { field: 'ts', maxAgeSeconds: 10 } }),
+    opts({ minFrames: 5 }),
+  );
+  assert.equal(out.result, 'validation_failed');
+  assert.equal(out.failedRule, 'frozen');
+  assert.equal(out.frames, 5);
+  assert.match(out.error, /field "price" kept the value 1 in all 5 frames/);
+});
+
+test('expect.changes: changing fields pass', async () => {
+  const out = await checkStream(streamDef('OK', { expect: { changes: ['price', 'ts'] } }), opts({ minFrames: 3 }));
+  assert.equal(out.result, 'ok', out.error);
+});
+
+test('expect.range: negative or non-numeric values -> out_of_range; an int64 string compares as a number', async () => {
+  const negative = await checkStream(streamDef('NEGATIVE', { expect: { range: { price: { min: 0 } } } }), opts());
+  assert.equal(negative.result, 'validation_failed');
+  assert.equal(negative.failedRule, 'out_of_range');
+  assert.match(negative.error, /"price"=-1 is not a number >= 0/);
+
+  const text = await checkStream(streamDef('OK', { expect: { range: { symbol: { min: 0 } } } }), opts());
+  assert.equal(text.failedRule, 'out_of_range');
+
+  // ts is an int64: proto-loader hands it over as a string (longs: String)
+  const now = Date.now();
+  const inRange = await checkStream(streamDef('OK', { expect: { range: { price: { min: 0, max: 1000 }, ts: { min: now - 60000, max: now + 60000 } } } }), opts({ minFrames: 3 }));
+  assert.equal(inRange.result, 'ok', inRange.error);
+  const tooOld = await checkStream(streamDef('OK', { expect: { range: { ts: { max: now - 60000 } } } }), opts());
+  assert.equal(tooOld.failedRule, 'out_of_range');
+  assert.match(tooOld.error, /"ts"="\d+" is not a number <=/);
+});
+
+test('bidi: expect.changes catches a frozen price, a changing timestamp passes', async () => {
+  const frozen = await checkStream(watchDef([sub('BIDIFROZEN')], { expect: { changes: ['price'] } }), opts({ minFrames: 3 }));
+  assert.equal(frozen.failedRule, 'frozen');
+  const moving = await checkStream(watchDef([sub('BIDIMOVING')], { expect: { changes: ['ts'] } }), opts({ minFrames: 3 }));
+  assert.equal(moving.result, 'ok', moving.error);
+});
+
+test('client stream: maxFirstFrameMs and expect.range apply to the one response; maxGapMs and expect.changes -> error', async () => {
+  const slow = await checkStream(recordDef([tick('A'), tick('B'), tick('C')], { requestDelayMs: 50, maxFirstFrameMs: 20 }), opts());
+  assert.equal(slow.result, 'slow_first_frame');
+  const range = await checkStream(recordDef([tick('A')], { expect: { range: { count: { min: 2 } } } }), opts());
+  assert.equal(range.failedRule, 'out_of_range');
+  for (const extra of [{ maxGapMs: 100 }, { expect: { changes: ['ts'] } }]) {
+    const out = await checkStream(recordDef([tick('A')], extra), opts({ minFrames: 3 }));
+    assert.equal(out.result, 'error');
+    assert.match(out.error, /"maxGapMs" and "expect\.changes" compare response frames; RecordTicks is client-streaming and returns one/);
+  }
 });

@@ -41,6 +41,76 @@ tests:
                 now; verify that a config rename or removal did not silently
                 drop it from monitoring.
 
+  # How many failed checks GrpcStreamDown needs at the default 30s interval
+  # (rules evaluated every 1m, for: 2m). All three streams pass until 5m.
+  # "four" fails the 4 checks at 5m to 6m30s and recovers: no alert, even
+  # with its first failure on an evaluation. "five" fails from 5m on and
+  # fires at 7m, on its 5th failed check. "late" fails from 5m30s, between
+  # two evaluations, and fires at 8m, on its 6th failed check.
+  - interval: 30s
+    input_series:
+      - series: 'grpc_stream_up{stream="four", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '1x9 0x3 1x20'
+      - series: 'grpc_stream_up{stream="five", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '1x9 0x20'
+      - series: 'grpc_stream_up{stream="late", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '1x10 0x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GrpcStreamDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: GrpcStreamDown
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamDown
+              severity: critical
+              stream: five
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream five is not serving valid data'
+              description: >-
+                Stream five on x:1 (dev) failed its last checks for 2 minutes:
+                no frames, fewer frames than required, a first frame or a gap
+                over the stream's limits, or payload validation failures. Check
+                grpc_stream_check_total{stream="five"} by result for the exact
+                failure mode.
+      - eval_time: 8m
+        alertname: GrpcStreamDown
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamDown
+              severity: critical
+              stream: five
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream five is not serving valid data'
+              description: >-
+                Stream five on x:1 (dev) failed its last checks for 2 minutes:
+                no frames, fewer frames than required, a first frame or a gap
+                over the stream's limits, or payload validation failures. Check
+                grpc_stream_check_total{stream="five"} by result for the exact
+                failure mode.
+          - exp_labels:
+              alertname: GrpcStreamDown
+              severity: critical
+              stream: late
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream late is not serving valid data'
+              description: >-
+                Stream late on x:1 (dev) failed its last checks for 2 minutes:
+                no frames, fewer frames than required, a first frame or a gap
+                over the stream's limits, or payload validation failures. Check
+                grpc_stream_check_total{stream="late"} by result for the exact
+                failure mode.
+
   # The checker in "dev" completes a run every 30s until 5m, then dies and
   # its series vanishes; the checker in "prod" keeps running.
   - interval: 30s

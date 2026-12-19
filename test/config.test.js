@@ -138,6 +138,57 @@ test('malformed freshness rules -> each problem named', () => {
   );
 });
 
+test('timing and content assertions load when well-formed', () => {
+  const s = {
+    ...validStream, minFrames: 5, timeoutMs: 3000, maxFirstFrameMs: 1000, maxGapMs: 500,
+    expect: { changes: ['ts', 'meta.seq'], range: { price: { min: 0 }, ts: { max: 1e15 }, qty: { min: 1, max: 1 } } },
+  };
+  const cfg = loadConfig(tmpConfig({ addr: 'x:1', streams: [s] }), {});
+  assert.equal(cfg.streams[0].maxGapMs, 500);
+  assert.deepEqual(cfg.streams[0].expect.changes, ['ts', 'meta.seq']);
+});
+
+test('malformed timing and content assertions -> each problem named', () => {
+  const s = {
+    ...validStream, minFrames: 5, timeoutMs: 3000, maxFirstFrameMs: 0, maxGapMs: 'fast',
+    expect: { changes: [], range: { a: {}, b: { min: '1' }, c: { min: 5, max: 1 }, d: 3 } },
+  };
+  assert.throws(
+    () => loadConfig(tmpConfig({ addr: 'x:1', streams: [s] }), {}),
+    (err) => /"maxFirstFrameMs" must be a positive number/.test(err.message)
+      && /"maxGapMs" must be a positive number/.test(err.message)
+      && /expect\.changes must be a non-empty array/.test(err.message)
+      && /expect\.range\."a" must be an object with a numeric "min", "max" or both/.test(err.message)
+      && /expect\.range\."b" must be an object/.test(err.message)
+      && /expect\.range\."c" has "min" 5 above "max" 1/.test(err.message)
+      && /expect\.range\."d" must be an object/.test(err.message),
+  );
+  assert.throws(
+    () => loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, expect: { range: [] } }] }), {}),
+    /expect\.range must be an object/,
+  );
+});
+
+test('maxFirstFrameMs must be below the check budget', () => {
+  const load = (s, env = {}) => loadConfig(tmpConfig({ addr: 'x:1', firstFrameTimeoutMs: 4000, streams: [{ ...validStream, ...s }] }), env);
+  assert.throws(() => load({ maxFirstFrameMs: 4000 }), /"maxFirstFrameMs" 4000 must be below the 4000 ms check budget/);
+  assert.throws(() => load({ maxFirstFrameMs: 2000, timeoutMs: 1500 }), /below the 1500 ms check budget/);
+  assert.throws(() => load({ maxFirstFrameMs: 2000 }, { TIMEOUT_MS: '2000' }), /below the 2000 ms check budget/);
+  assert.equal(load({ maxFirstFrameMs: 3999 }).streams[0].maxFirstFrameMs, 3999);
+});
+
+test('maxGapMs and expect.changes need an effective minFrames of 2 or more', () => {
+  const load = (cfg, env = {}) => loadConfig(tmpConfig({ addr: 'x:1', ...cfg }), env);
+  const gap = { ...validStream, maxGapMs: 500 };
+  const frozen = { ...validStream, expect: { changes: ['ts'] } };
+  assert.throws(() => load({ streams: [gap] }), /"maxGapMs" compares frames with each other and needs "minFrames" of 2 or more, got 1/);
+  assert.throws(() => load({ streams: [frozen] }), /"expect\.changes" compares frames .* got 1/);
+  assert.throws(() => load({ minFrames: 5, streams: [{ ...gap, minFrames: 1 }] }), /got 1/);
+  assert.equal(load({ minFrames: 2, streams: [gap] }).streams.length, 1);
+  assert.equal(load({ streams: [frozen] }, { MIN_FRAMES: '3' }).streams.length, 1);
+  assert.equal(load({ streams: [{ ...frozen, minFrames: 2 }] }).streams.length, 1);
+});
+
 test('transport: grpc and grpc-web load, anything else is named', () => {
   for (const transport of ['grpc', 'grpc-web']) {
     const cfg = loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, transport }] }), {});

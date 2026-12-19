@@ -4,8 +4,8 @@ apiVersion: v2
 name: grpc-streams-checker
 description: Synthetic monitoring for gRPC streams, with Prometheus metrics and ready-made alert rules.
 type: application
-version: 0.4.0
-appVersion: "2.2.0"
+version: 0.5.0
+appVersion: "2.3.0"
 home: https://github.com/youngpabl0/grpc-streams-checker
 sources:
   - https://github.com/youngpabl0/grpc-streams-checker
@@ -27,15 +27,17 @@ annotations:
     - name: Source
       url: https://github.com/youngpabl0/grpc-streams-checker
     - name: Configuration
-      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.2.0/README.md#configuration
+      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.3.0/README.md#configuration
   artifacthub.io/changes: |
     - kind: added
-      description: Error budget alerts GrpcStreamErrorBudgetBurnFast (page) and GrpcStreamErrorBudgetBurnSlow (ticket), multiwindow and multi-burn-rate, with an SLO target of 99% of checks and the recording rules they use
+      description: Optional per-stream limits maxFirstFrameMs and maxGapMs (results slow_first_frame and frame_gap) and payload rules expect.changes (rule frozen) and expect.range (rule out_of_range)
     - kind: changed
-      description: Runs application version 2.2.0
+      description: GrpcStreamDown description names the new failure modes; the rules file header states how many failed checks GrpcStreamDown needs
+    - kind: changed
+      description: Runs application version 2.3.0
   artifacthub.io/images: |
     - name: grpc-streams-checker
-      image: ghcr.io/youngpabl0/grpc-streams-checker:2.2.0
+      image: ghcr.io/youngpabl0/grpc-streams-checker:2.3.0
       platforms:
         - linux/amd64
         - linux/arm64

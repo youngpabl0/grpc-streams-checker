@@ -123,6 +123,19 @@ test('grpc-web: wrong payload -> validation_failed', async () => {
   assert.equal(out.failedRule, 'missing_field');
 });
 
+test('grpc-web: the timing and content assertions run on the same frame path', async () => {
+  const now = Date.now();
+  const ok = await checkStream(
+    webDef('WEBASSERT', { maxFirstFrameMs: 1000, maxGapMs: 1000, expect: { changes: ['ts'], range: { ts: { min: now - 60000 } } } }),
+    opts({ minFrames: 5 }),
+  );
+  assert.equal(ok.result, 'ok', ok.error);
+  const frozen = await checkStream(webDef('WEBFROZEN', { expect: { changes: ['price'] } }), opts({ minFrames: 5 }));
+  assert.equal(frozen.failedRule, 'frozen');
+  const gap = await checkStream(webDef('WEBGAP', { maxGapMs: 1 }), opts({ minFrames: 5 }));
+  assert.equal(gap.result, 'frame_gap');
+});
+
 test('grpc-web: old data -> stale', async () => {
   const out = await checkStream(webDef('STALE', { freshness: { field: 'ts', maxAgeSeconds: 10 } }), opts());
   assert.equal(out.result, 'stale');

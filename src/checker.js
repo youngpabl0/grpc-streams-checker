@@ -86,7 +86,10 @@ async function loadService(streamDef, ctx) {
  * client stream, which returns one response) within `timeoutMs`, validating
  * each frame's payload against `streamDef.expect`, and passes once every
  * request frame has been sent too. It measures time-to-first-frame and the
- * largest inter-frame gap, then cancels the stream. A bidirectional stream
+ * largest inter-frame gap, then cancels the stream. With `maxFirstFrameMs`
+ * or `maxGapMs` a slower first frame or a longer gap ends the check
+ * (`slow_first_frame`, `frame_gap`); `expect.changes` fails a check in which
+ * a listed field kept one value in every frame. A bidirectional stream
  * is left like a real client leaves it: the `teardown` frames, if any, then a
  * half-close and a wait for the server to end the call (the call deadline
  * bounds the wait).
@@ -104,7 +107,8 @@ async function loadService(streamDef, ctx) {
  * @param {object} streamDef stream definition from config
  * @param {object} opts { addr, tls, timeoutMs, minFrames, auth, includeDirs }
  * @return {Promise<{
- *   result: 'ok'|'timeout'|'insufficient_frames'|'validation_failed'|'stale'|'error',
+ *   result: 'ok'|'timeout'|'insufficient_frames'|'slow_first_frame'|'frame_gap'|
+ *           'validation_failed'|'stale'|'error',
  *   firstFrameMs: number, maxGapMs: number, frames: number,
  *   code: ?string, error: ?string, failedRule: ?string,
  *   dataAgeSeconds: ?number  (largest data age seen, only with streamDef.freshness)
@@ -144,6 +148,10 @@ function runStream(ServiceCtor, streamDef, ctx) {
     const minFrames = clientStream && !bidi ? 1 : streamDef.minFrames || opts.minFrames || 1;
     const grpcWeb = streamDef.transport === 'grpc-web';
     const clientInstance = grpcWeb ? null : new ServiceCtor(target, creds);
+    // expect.changes: the first value of each listed field, and the fields seen with another value since
+    const changes = (streamDef.expect && streamDef.expect.changes) || [];
+    const firstValues = new Map();
+    const changed = new Set();
 
     const startedNs = process.hrtime.bigint();
     let lastFrameNs = startedNs;
@@ -189,7 +197,11 @@ function runStream(ServiceCtor, streamDef, ctx) {
 
     const maybeFinish = () => {
       if (frames >= minFrames && sent === requests.length) {
-        finish({
+        const frozen = changes.find((p) => !changed.has(p));
+        if (frozen !== undefined) {
+          return fail('validation_failed', new Error(`field "${frozen}" kept the value ${firstValues.get(frozen)} in all ${frames} frames`), 'frozen');
+        }
+        return finish({
           result: 'ok', firstFrameMs, maxGapMs, frames, code: null, error: null, failedRule: null, dataAgeSeconds,
         });
       }
@@ -201,10 +213,23 @@ function runStream(ServiceCtor, streamDef, ctx) {
       const now = process.hrtime.bigint();
       if (frames === 1) {
         firstFrameMs = Number(now - startedNs) / 1e6;
+        if (firstFrameMs > streamDef.maxFirstFrameMs) {
+          return fail('slow_first_frame', new Error(`first frame after ${Math.round(firstFrameMs)}ms, limit ${streamDef.maxFirstFrameMs}ms`), null);
+        }
       } else {
-        maxGapMs = Math.max(maxGapMs, Number(now - lastFrameNs) / 1e6);
+        const gapMs = Number(now - lastFrameNs) / 1e6;
+        maxGapMs = Math.max(maxGapMs, gapMs);
+        if (gapMs > streamDef.maxGapMs) {
+          return fail('frame_gap', new Error(`${Math.round(gapMs)}ms between frames ${frames - 1} and ${frames}, limit ${streamDef.maxGapMs}ms`), null);
+        }
       }
       lastFrameNs = now;
+
+      for (const p of changes) {
+        const value = JSON.stringify(dig(frame, p));
+        if (frames === 1) firstValues.set(p, value);
+        else if (value !== firstValues.get(p)) changed.add(p);
+      }
 
       const verdict = validateFrame(frame, streamDef.expect);
       if (!verdict.ok) return fail('validation_failed', new Error(verdict.detail), verdict.rule);
@@ -243,6 +268,9 @@ function runStream(ServiceCtor, streamDef, ctx) {
       }
       if (!clientStream && streamDef.requests) {
         throw new Error(`"requests" needs a client-streaming or bidirectional method; ${streamDef.method} takes one "request"`);
+      }
+      if (clientStream && !bidi && (streamDef.maxGapMs || changes.length)) {
+        throw new Error(`"maxGapMs" and "expect.changes" compare response frames; ${streamDef.method} is client-streaming and returns one`);
       }
       if (!bidi && streamDef.teardown) {
         throw new Error(`"teardown" needs a bidirectional method; ${streamDef.method} is not one`);

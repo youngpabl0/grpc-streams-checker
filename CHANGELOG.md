@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-19
+
 ### Added
 - Grafana Alloy example in `deploy/alloy/config.alloy`: Alloy scrapes the
   checker and sends the samples to a Prometheus remote write endpoint, with
@@ -13,6 +15,41 @@ All notable changes to this project are documented here. The format follows
   `docker compose -f docker-compose.yml -f docker-compose.alloy.yml up --build`,
   where Prometheus only receives remote write and no longer scrapes the
   checker itself. README section "Grafana Alloy".
+- Per-stream timing limits, off unless set. `maxFirstFrameMs`: a first frame
+  that arrives later ends the check with the new result `slow_first_frame`
+  (a stream with no frame at all still ends with `timeout`). `maxGapMs`: a
+  gap between two consecutive frames over the limit ends it with the new
+  result `frame_gap`. Both results keep the measured time to first frame
+  and gap in the metrics and in the check log.
+- Payload rules that look beyond one frame's fields, off unless set.
+  `expect.changes`: listed fields (sequence numbers, timestamps) must take at
+  least two different values within one check, else `validation_failed`
+  with rule `frozen`. `expect.range`: listed fields must be numbers within
+  `min` and `max`, else `validation_failed` with rule `out_of_range`; int64
+  fields, which arrive as strings, are compared as numbers.
+- Config validation for the new settings: positive numbers,
+  `maxFirstFrameMs` below `timeoutMs`, `min` not above `max`, and
+  `maxGapMs` and `expect.changes` only with `minFrames` of 2 or more. On a
+  client-streaming method (one response) `maxGapMs` and `expect.changes` end
+  the check with `error`.
+- README section "Timing and content assertions"; the Grafana dashboard
+  colours the two new results in "Checks by result".
+
+### Changed
+- Helm chart 0.5.0 with appVersion 2.3.0.
+- The `GrpcStreamDown` description lists a slow first frame and a gap
+  over the stream's limits among the causes. The alert expression and
+  `for:` are unchanged.
+
+### Fixed
+- The rules file header said the defaults page after about 2 to 3 failed
+  checks. `GrpcStreamDown` needs 2 minutes of failed checks: at least 5 in a
+  row at the default 30-second interval, 6 when the first failure falls
+  between two rule evaluations. A promtool unit test pins this down, and the
+  README says it in the Alerting section.
+- The README now states that `timeoutMs` covers all `minFrames` frames and
+  how to size it for a quiet stream (a frame every 2 seconds and
+  `minFrames: 5` need more than 8 seconds plus the first-frame time).
 
 ## [2.2.0] - 2026-12-16
 
