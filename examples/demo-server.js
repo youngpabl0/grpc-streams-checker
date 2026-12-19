@@ -17,6 +17,8 @@
  *   --slow=2000   delay between frames, ms                -> watch max_inter_frame_ms
  *   --stale       keep sending one cached tick, 60s old    -> result: stale (with a freshness rule)
  *   --error=UNAVAILABLE   end every stream with this gRPC status -> result: error{code}
+ *   --stall=20    send frames for 20 s, then keep each stream open and silent
+ *                 -> checks pass, a held stream ("hold") resets with reason silence
  *
  * Extra knobs (used by the docker-compose demo stack):
  *   --port=50051  listen port
@@ -50,6 +52,7 @@ const jitterMs = Number(flag('jitter') || 0);
 const port = Number(flag('port') || 50051);
 const cycleSeconds = Number(flag('cycle') || 0);
 const reflection = process.argv.includes('--reflection');
+const stallMs = Number(flag('stall') || 0) * 1000;
 
 const CYCLE = ['normal', 'slow', 'broken', 'silent', 'error'];
 const startedAt = Date.now();
@@ -82,8 +85,10 @@ function pushTicks(call, nextSymbol) {
 
   // In --cycle mode the "slow" phase has its own pace; otherwise --slow sets it.
   const baseDelay = mode === 'slow' ? 1500 : delayMs;
+  const openedAt = Date.now();
   let timer;
   const next = () => {
+    if (stallMs && Date.now() - openedAt >= stallMs) return; // --stall: open and silent from now on
     timer = setTimeout(() => {
       const symbol = nextSymbol();
       if (mode === 'broken') {
@@ -142,5 +147,6 @@ if (reflection) {
 server.bindAsync(`0.0.0.0:${port}`, grpc.ServerCredentials.createInsecure(), (err) => {
   if (err) { console.error(err); process.exit(1); }
   const mode = cycleSeconds > 0 ? `cycle (${CYCLE.join(' > ')}, ${cycleSeconds}s each)` : currentMode();
-  console.log(`demo PriceService on :${port}, mode: ${mode}${reflection ? ', reflection on' : ''}`);
+  const stall = stallMs ? `, every stream stalls after ${stallMs / 1000}s` : '';
+  console.log(`demo PriceService on :${port}, mode: ${mode}${stall}${reflection ? ', reflection on' : ''}`);
 });

@@ -59,6 +59,8 @@ services:
     command: ["node", "examples/demo-server.js", "--cycle=180", "--jitter=300"]
 
   # Frames arrive, payloads are empty: validation_failed (missing_field).
+  # broken_quotes also holds a subscription open: its invalid frames count in
+  # grpc_stream_hold_invalid_frames_total and fire GrpcStreamHoldInvalidFrames.
   demo-broken:
     <<: *demo-server
     command: ["node", "examples/demo-server.js", "--broken"]
@@ -73,6 +75,14 @@ services:
   demo-stale:
     <<: *demo-server
     command: ["node", "examples/demo-server.js", "--stale"]
+
+  # Every stream sends frames for 20 s, then stays open and silent: each
+  # check (a fresh stream, read for about a second) passes, while the
+  # subscription the checker holds open (stalling_quotes has "hold") is
+  # reset by silence about every 26 s, and GrpcStreamHoldResetting fires.
+  demo-stalling:
+    <<: *demo-server
+    command: ["node", "examples/demo-server.js", "--stall=20", "--jitter=300"]
 
   # grpc-web over HTTP/1.1 on :8080 (Envoy grpc_web filter), native gRPC to
   # demo-healthy: the path a browser client takes (btc_quotes_web).
@@ -105,6 +115,7 @@ services:
       - demo-broken
       - demo-silent
       - demo-stale
+      - demo-stalling
       - envoy
 
   prometheus:

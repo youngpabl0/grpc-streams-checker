@@ -75,19 +75,26 @@ async function checkOnce(cfg, s, live = () => true) {
 
 /**
  * Hold the subscription of a stream with `hold` open (src/hold.js): its
- * metrics, and a log line per reset, per first frame after an open, and per
- * first failed open in a row (later ones at debug level).
+ * metrics, and a log line per reset, per first frame after an open, per
+ * first failed open in a row (later ones at debug level) and per first
+ * invalid frame after a valid one (or after the start).
  *
  * @return {Function} stop()
  */
 function holdStream(cfg, s) {
   const labels = labelsOf(cfg, s);
-  const series = metrics.startHoldSeries(labels);
+  const series = metrics.startHoldSeries(labels, s.expect);
   let resets = 0;
+  let invalidRun = false;
   return hold.startHold(s, callOpts(cfg, s), (ev) => {
     if (ev.type === 'frame') {
       series.frames += 1;
       series.lastFrameMs = ev.time;
+      if (ev.rule) {
+        series.invalid[ev.rule] += 1;
+        if (!invalidRun) logger.warn({ ...labels, rule: ev.rule, error: ev.error }, 'held stream frame failed validation');
+      }
+      invalidRun = Boolean(ev.rule);
     } else if (ev.type === 'delivering') {
       logger.info({ ...labels, resets }, 'held stream delivering');
     } else if (ev.type === 'reset') {

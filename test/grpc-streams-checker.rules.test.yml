@@ -576,3 +576,61 @@ tests:
       - eval_time: 104m
         alertname: GrpcStreamHoldResetting
         exp_alerts: []
+
+  # Invalid frames on the held subscription, scraped every 15s. "bad" gets
+  # 4 invalid frames every scrape from 2m15s until 20m: the alert is
+  # pending from 3m, fires at 8m and resolves once 5 minutes hold none.
+  # "glitch" gets one invalid frame at 3m: never fires.
+  - interval: 15s
+    input_series:
+      - series: 'grpc_stream_hold_invalid_frames_total{stream="bad", method="PriceStream", addr="x:1", dc="dev", rule="missing_field"}'
+        values: '0x8 4+4x71 288x200'
+      - series: 'grpc_stream_hold_invalid_frames_total{stream="bad", method="PriceStream", addr="x:1", dc="dev", rule="mismatch"}'
+        values: '0x300'
+      - series: 'grpc_stream_hold_invalid_frames_total{stream="glitch", method="PriceStream", addr="x:1", dc="dev", rule="out_of_range"}'
+        values: '0x11 1x300'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: GrpcStreamHoldInvalidFrames
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: GrpcStreamHoldInvalidFrames
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamHoldInvalidFrames
+              severity: warning
+              stream: bad
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream bad: held subscription gets invalid frames'
+              description: >-
+                Frames on the subscription the checker keeps open on bad
+                (x:1, dev) have failed the stream's expect rules for 5
+                minutes. Clients that stay subscribed get bad data even when
+                fresh streams pass every check. See
+                grpc_stream_hold_invalid_frames_total{stream="bad"} by rule
+                and the "held stream frame failed validation" log line.
+      - eval_time: 20m
+        alertname: GrpcStreamHoldInvalidFrames
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamHoldInvalidFrames
+              severity: warning
+              stream: bad
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream bad: held subscription gets invalid frames'
+              description: >-
+                Frames on the subscription the checker keeps open on bad
+                (x:1, dev) have failed the stream's expect rules for 5
+                minutes. Clients that stay subscribed get bad data even when
+                fresh streams pass every check. See
+                grpc_stream_hold_invalid_frames_total{stream="bad"} by rule
+                and the "held stream frame failed validation" log line.
+      - eval_time: 26m
+        alertname: GrpcStreamHoldInvalidFrames
+        exp_alerts: []

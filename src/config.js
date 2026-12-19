@@ -167,6 +167,13 @@ function loadConfig(configPath, env = process.env) {
         problems.push(`${tag}: "${key}" compares frames with each other and needs "minFrames" of 2 or more, got ${minFrames}`);
       }
     }
+    // A "/.../" value of expect.match is a regex; a broken one would throw on every frame.
+    for (const [field, v] of Object.entries(isObject(expect.match) ? expect.match : {})) {
+      if (typeof v !== 'string' || v.length <= 2 || !v.startsWith('/') || !v.endsWith('/')) continue;
+      try { new RegExp(v.slice(1, -1)); } catch (err) {
+        problems.push(`${tag}: expect.match."${field}" is not a valid regex: ${err.message}`);
+      }
+    }
     if (range !== undefined) {
       if (!isObject(range)) {
         problems.push(`${tag}: expect.range must be an object like { "price": { "min": 0, "max": 1000000 } }`);

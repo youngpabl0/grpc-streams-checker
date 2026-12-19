@@ -17,6 +17,7 @@ const path = require('node:path');
 const { setImmediate, setTimeout: sleep } = require('node:timers/promises');
 const checker = require('../src/checker');
 const hold = require('../src/hold');
+const logger = require('../src/logger');
 const metrics = require('../src/metrics');
 const { loadConfig } = require('../src/config');
 const { runStreams, watchConfig } = require('../src/index');
@@ -252,6 +253,45 @@ test('holds: kept over a reload when unchanged, else stopped with their series r
   runner.stop();
   assert.deepEqual(stopped.sort(), ['a', 'b', 'b', 'c', 'd']);
   assert.equal(started.length, 5, 'stop() starts nothing');
+});
+
+test('holds: invalid held frames counted by rule, one log line per run of them, series removed on reload', async (t) => {
+  mock.timers.enable({ apis: ['setInterval'] });
+  const dc = 'reload-hold-invalid';
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-reload-')), 'streams.json');
+  const expect = { fields: ['symbol'], range: { price: { min: 0 } } };
+  const write = (streams) => fs.writeFileSync(file, JSON.stringify({ addr: 'x:1', dc, streams }));
+  write([{ ...stream('v'), hold: { maxSilenceSeconds: 10 }, expect }, { ...stream('n'), hold: { maxSilenceSeconds: 10 } }]);
+  mock.method(checker, 'checkStream', async () => result);
+  const emit = {};
+  mock.method(hold, 'startHold', (s, opts, onEvent) => { emit[s.name] = onEvent; return () => {}; });
+  const warnings = [];
+  mock.method(logger, 'warn', (obj, msg) => warnings.push([msg, obj.rule, obj.error]));
+  const runner = runStreams(loadConfig(file), null);
+  t.after(() => { runner.stop(); mock.restoreAll(); mock.timers.reset(); });
+
+  const invalid = async (name) => Object.fromEntries((await exported(dc))
+    .filter((l) => l.startsWith('grpc_stream_hold_invalid_frames_total{') && l.includes(`stream="${name}"`))
+    .map((l) => [l.match(/rule="([^"]+)"/)[1], Number(l.split(' ').at(-1))]));
+  assert.deepEqual(await invalid('v'), { missing_field: 0, out_of_range: 0 }, 'the rules of its expect start at 0');
+  assert.deepEqual(await invalid('n'), {}, 'no expect, no series');
+
+  const frame = (rule) => emit.v({
+    type: 'frame', time: Date.now(), rule, error: rule && `${rule} detail`,
+  });
+  for (const rule of [null, 'missing_field', 'missing_field', 'out_of_range', null, 'out_of_range', null]) frame(rule);
+  assert.deepEqual(await invalid('v'), { missing_field: 2, out_of_range: 2 });
+  assert.deepEqual(await invalid('v'), { missing_field: 2, out_of_range: 2 }, 'collecting twice adds nothing');
+  const framesLine = (await exported(dc)).find((l) => l.startsWith('grpc_stream_hold_frames_total{') && l.includes('stream="v"'));
+  assert.equal(Number(framesLine.split(' ').at(-1)), 7, 'invalid frames are frames too');
+  assert.deepEqual(warnings.filter(([msg]) => msg === 'held stream frame failed validation'), [
+    ['held stream frame failed validation', 'missing_field', 'missing_field detail'],
+    ['held stream frame failed validation', 'out_of_range', 'out_of_range detail'],
+  ], 'one line for each run of invalid frames, naming its first rule');
+
+  write([{ ...stream('n'), hold: { maxSilenceSeconds: 10 } }]);
+  assert.equal(await runner.reload(file), true);
+  assert.deepEqual(await invalid('v'), {}, 'removed with the stream');
 });
 
 test('holds: --only narrows the holds like the checks', (t) => {

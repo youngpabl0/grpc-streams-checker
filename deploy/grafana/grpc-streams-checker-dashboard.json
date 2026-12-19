@@ -600,7 +600,7 @@
         "x": 0,
         "y": 11,
         "w": 12,
-        "h": 8
+        "h": 9
       },
       "targets": [
         {
@@ -676,7 +676,7 @@
         "x": 12,
         "y": 11,
         "w": 12,
-        "h": 8
+        "h": 9
       },
       "targets": [
         {
@@ -863,9 +863,9 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 19,
+        "y": 20,
         "w": 12,
-        "h": 8
+        "h": 9
       },
       "targets": [
         {
@@ -924,16 +924,16 @@
       "id": 11,
       "type": "timeseries",
       "title": "Validation failures by rule",
-      "description": "Frames that failed payload validation, by stream and rule (missing_field, mismatch, invalid_timestamp), per minute.",
+      "description": "Frames that failed payload validation, by stream and rule (missing_field, mismatch, out_of_range, frozen, invalid_timestamp), per minute.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "x": 12,
-        "y": 19,
+        "y": 20,
         "w": 12,
-        "h": 8
+        "h": 9
       },
       "targets": [
         {
@@ -999,9 +999,9 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 27,
+        "y": 29,
         "w": 12,
-        "h": 8
+        "h": 9
       },
       "targets": [
         {
@@ -1081,9 +1081,9 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 27,
+        "y": 29,
         "w": 12,
-        "h": 8
+        "h": 9
       },
       "targets": [
         {
@@ -1143,9 +1143,9 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 35,
+        "y": 38,
         "w": 12,
-        "h": 8
+        "h": 9
       },
       "targets": [
         {
@@ -1221,9 +1221,9 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 35,
+        "y": 38,
         "w": 12,
-        "h": 8
+        "h": 9
       },
       "targets": [
         {
@@ -1287,9 +1287,9 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 43,
+        "y": 47,
         "w": 12,
-        "h": 8
+        "h": 9
       },
       "targets": [
         {
@@ -1350,9 +1350,9 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 43,
+        "y": 47,
         "w": 12,
-        "h": 8
+        "h": 9
       },
       "targets": [
         {
@@ -1429,6 +1429,201 @@
       }
     },
     {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Held stream resets by reason",
+      "description": "Resets of the subscription the checker holds open (streams with \"hold\") after it delivered frames, by stream and reason, per minute: silence (no frame for maxSilenceSeconds), ended (closed by the server with OK), error (any other status, such as a proxy reset).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 8,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (stream, reason) (increase(grpc_stream_hold_resets_total{stream=~\"$stream\"}[$__interval])) > 0",
+          "legendFormat": "{{stream}} {{reason}}",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "lineInterpolation": "smooth",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "interval": "1m"
+    },
+    {
+      "id": 20,
+      "type": "bargauge",
+      "title": "Held stream lifetime at reset",
+      "description": "How long held subscriptions lived before their resets in the time range, by histogram bucket (upper bound in seconds). A proxy that cuts streams at one fixed age puts every reset in one bucket.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 56,
+        "w": 8,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (le) (increase(grpc_stream_hold_duration_seconds_bucket{stream=~\"$stream\"}[$__range]))",
+          "legendFormat": "{{le}}",
+          "format": "heatmap",
+          "refId": "A",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "maxVizHeight": 300,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Invalid held frames by rule",
+      "description": "Frames on the held subscription that failed the stream's expect rules (streams with \"hold\" and \"expect\"), by stream and rule, per minute. The held stream is not reset for them.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 56,
+        "w": 8,
+        "h": 10
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (stream, rule) (increase(grpc_stream_hold_invalid_frames_total{stream=~\"$stream\"}[$__interval]))",
+          "legendFormat": "{{stream}} {{rule}}",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "lineInterpolation": "smooth",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "interval": "1m"
+    },
+    {
       "id": 17,
       "type": "table",
       "title": "Firing alerts",
@@ -1439,7 +1634,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 51,
+        "y": 66,
         "w": 24,
         "h": 10
       },

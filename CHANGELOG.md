@@ -5,6 +5,55 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-19
+
+### Added
+- Validation of held frames: on a stream with both `hold` and `expect`,
+  every frame of the held subscription is checked against the `fields`,
+  `match` and `range` rules of `expect`, the same rules as in a check. An
+  invalid frame does not end or reset the held stream. This catches a
+  subscription that starts to deliver bad data after a while, while every
+  fresh stream of a check is still valid. `expect.changes` and `freshness`
+  stay with the check. README section "Long-lived subscription (hold)".
+- Counter `grpc_stream_hold_invalid_frames_total{rule}` (`missing_field`,
+  `mismatch`, `out_of_range`), only for streams with `hold` and `expect`;
+  the rules the stream's `expect` sets start at 0. Removed with the stream
+  on a config reload.
+- Alert `GrpcStreamHoldInvalidFrames` (warning): invalid frames kept
+  arriving on the held subscription for 5 minutes. A single bad frame does
+  not fire it. The rules file now has eleven threshold alerts and two error
+  budget alerts.
+- Log line `held stream frame failed validation` (warning, with `rule` and
+  `error`) on the first invalid held frame after a valid one, so a run of
+  invalid frames logs one line.
+- Dashboard panels for held subscriptions: resets by reason, lifetime at
+  reset (from the duration histogram) and invalid held frames by rule.
+- Demo server flag `--stall=N`: every stream sends frames for N seconds,
+  then stays open and silent. The demo stack has a new stream
+  `stalling_quotes` with `hold` on such a server: its checks pass, its held
+  subscription is reset by `silence` about every 26 seconds and
+  `GrpcStreamHoldResetting` fires. `broken_quotes` holds a subscription
+  too, so the invalid held frames and their alert show in the demo, and
+  `flaky_quotes` makes three probes per run, so the probe success ratio
+  shows on the dashboard.
+- New README screenshot with the held subscription panels.
+
+### Changed
+- `startHold()` reports `rule` and `error` with every `frame` event (both
+  `null` for a valid frame or a stream without `expect`).
+- A `match` regex is compiled once, not for every frame.
+- Helm chart 0.8.0 with appVersion 2.6.0.
+
+### Fixed
+- A `/regex/` in `expect.match` that does not compile, such as `"/[/"`,
+  stops the checker at startup with exit code 2 and names the stream and
+  field; before, the first frame of a check threw and the process crashed.
+- The description of the dashboard panel "Validation failures by rule"
+  lists every rule; `out_of_range` and `frozen` were missing.
+
+Streams without `hold` behave exactly as before, and so do held streams
+without `expect`.
+
 ## [2.5.0] - 2026-12-19
 
 ### Added

@@ -65,7 +65,8 @@
       "service": "PriceService",
       "method": "PriceStream",
       "request": { "symbol": "XRPUSD" },
-      "expect": { "fields": ["symbol", "price", "ts"] }
+      "expect": { "fields": ["symbol", "price", "ts"] },
+      "probesPerRun": 3
     },
     {
       "name": "broken_quotes",
@@ -75,7 +76,8 @@
       "service": "PriceService",
       "method": "PriceStream",
       "request": { "symbol": "ADAUSD" },
-      "expect": { "fields": ["symbol", "price", "ts"] }
+      "expect": { "fields": ["symbol", "price", "ts"] },
+      "hold": { "maxSilenceSeconds": 5 }
     },
     {
       "name": "silent_quotes",
@@ -97,6 +99,17 @@
       "request": { "symbol": "LTCUSD" },
       "expect": { "fields": ["symbol", "price", "ts"] },
       "freshness": { "field": "ts", "maxAgeSeconds": 10 }
+    },
+    {
+      "name": "stalling_quotes",
+      "addr": "demo-stalling:50051",
+      "proto": "examples/price.proto",
+      "package": "example.v1",
+      "service": "PriceService",
+      "method": "PriceStream",
+      "request": { "symbol": "BNBUSD" },
+      "expect": { "fields": ["symbol", "price", "ts"] },
+      "hold": { "maxSilenceSeconds": 5 }
     }
   ]
 }

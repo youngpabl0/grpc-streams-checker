@@ -1,6 +1,6 @@
 {
   "name": "grpc-streams-checker",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "Synthetic monitoring for gRPC streams: open each stream on a schedule, verify that frames actually arrive, and export Prometheus metrics.",
   "type": "commonjs",
   "bin": {

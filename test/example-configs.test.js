@@ -14,6 +14,8 @@ const net = require('node:net');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { loadConfig } = require('../src/config');
+const { checkStream } = require('../src/checker');
+const { startHold } = require('../src/hold');
 
 const ROOT = path.join(__dirname, '..');
 const EXAMPLE = path.join(ROOT, 'streams.example.json');
@@ -46,9 +48,9 @@ function freePort() {
   });
 }
 
-function startDemoServer(port) {
+function startDemoServer(port, ...flags) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['examples/demo-server.js', `--port=${port}`], {
+    const child = spawn(process.execPath, ['examples/demo-server.js', `--port=${port}`, ...flags], {
       cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
@@ -86,6 +88,28 @@ test('README quick start: --once with streams.example.json exits 0 against the d
       child.on('exit', (exitCode) => resolve({ code: exitCode, output }));
     });
     assert.equal(code, 0, `checker exited with ${code}:\n${output}`);
+  } finally {
+    demo.kill();
+  }
+});
+
+test('demo server --stall: a check passes, a held stream resets with reason silence', async () => {
+  const port = await freePort();
+  const demo = await startDemoServer(port, '--stall=1');
+  const stream = {
+    name: 'stall', proto: 'examples/price.proto', package: 'example.v1', service: 'PriceService', method: 'PriceStream',
+    request: { symbol: 'BTCUSD' }, hold: { maxSilenceSeconds: 0.5 },
+  };
+  const opts = { addr: `127.0.0.1:${port}`, tls: false, timeoutMs: 5000, minFrames: 3 };
+  try {
+    const reset = new Promise((resolve) => {
+      const stop = startHold(stream, opts, (ev) => { if (ev.type === 'reset') { stop(); resolve(ev); } });
+    });
+    assert.equal((await checkStream(stream, opts)).result, 'ok');
+    const ev = await reset;
+    assert.equal(ev.reason, 'silence');
+    assert.ok(ev.frames >= 3 && ev.frames <= 6, `frames=${ev.frames}`);
+    assert.ok(ev.ageSeconds >= 1.4 && ev.ageSeconds < 5, `ageSeconds=${ev.ageSeconds}`);
   } finally {
     demo.kill();
   }

@@ -169,6 +169,17 @@ test('malformed timing and content assertions -> each problem named', () => {
   );
 });
 
+test('a "/.../" regex in expect.match must compile; plain values are not regexes', () => {
+  const ok = { ...validStream, expect: { match: { symbol: '/^BTC/', side: '/', ts: 3, note: '[' } } };
+  assert.deepEqual(loadConfig(tmpConfig({ addr: 'x:1', streams: [ok] }), {}).streams[0].expect.match.symbol, '/^BTC/');
+  const bad = { ...validStream, expect: { match: { symbol: '/[/', venue: '/(a/' } } };
+  assert.throws(
+    () => loadConfig(tmpConfig({ addr: 'x:1', streams: [bad] }), {}),
+    (err) => /expect\.match\."symbol" is not a valid regex/.test(err.message)
+      && /expect\.match\."venue" is not a valid regex/.test(err.message),
+  );
+});
+
 test('maxFirstFrameMs must be below the check budget', () => {
   const load = (s, env = {}) => loadConfig(tmpConfig({ addr: 'x:1', firstFrameTimeoutMs: 4000, streams: [{ ...validStream, ...s }] }), env);
   assert.throws(() => load({ maxFirstFrameMs: 4000 }), /"maxFirstFrameMs" 4000 must be below the 4000 ms check budget/);

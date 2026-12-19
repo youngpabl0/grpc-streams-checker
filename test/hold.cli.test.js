@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * hold in the real process: --once opens no held stream; the daemon holds the
- * stream, exports its series, and on SIGTERM cancels it without a reset and exits.
+ * stream, exports its series, and on SIGTERM cancels it without a reset and exits;
+ * with expect it counts invalid held frames and logs a run of them once.
  */
 'use strict';
 
@@ -46,13 +47,13 @@ before(async () => {
 
 after(() => server.forceShutdown());
 
-function config() {
+function config(extra = {}) {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-hold-')), 'streams.json');
   fs.writeFileSync(file, JSON.stringify({
     addr, tls: false, dc: 'cli', minFrames: 2,
     streams: [{
       name: 'held', proto: PROTO, package: 'example.v1', service: 'PriceService', method: 'PriceStream',
-      request: { symbol: 'X' }, hold: { maxSilenceSeconds: 5 },
+      request: { symbol: 'X' }, hold: { maxSilenceSeconds: 5 }, ...extra,
     }],
   }));
   return file;
@@ -74,9 +75,9 @@ async function until(cond) {
   for (let i = 0; i < 200 && !cond(); i += 1) await new Promise((resolve) => { setTimeout(resolve, 10); });
 }
 
-function run(args, env) {
+function run(args, env, extra) {
   const child = spawn(process.execPath, ['src/index.js', ...args], {
-    cwd: ROOT, env: { ...process.env, CONFIG: config(), ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: ROOT, env: { ...process.env, CONFIG: config(extra), ...env }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
   child.stdout.on('data', (c) => { output += c; });
@@ -122,4 +123,26 @@ test('daemon: the held stream delivers, its series are exported, SIGTERM cancels
   assert.doesNotMatch(output(), /held stream reset/);
   await until(() => open === 0);
   assert.equal(open, 0, 'the server saw the held stream end');
+});
+
+test('daemon with expect: every invalid held frame is counted, the run of them is logged once', async () => {
+  const port = await freePort();
+  // the server sends price 1 in every frame: all of them fail this range
+  const { child, exited, waitFor, output } = run([], { PORT: String(port) }, { expect: { range: { price: { max: 0 } } } });
+  let body;
+  try {
+    await waitFor('held stream frame failed validation');
+    await waitFor('metrics server listening');
+    await new Promise((resolve) => { setTimeout(resolve, 300); }); // about 15 more frames
+    body = await (await fetch(`http://127.0.0.1:${port}/metrics`)).text();
+  } finally {
+    child.kill('SIGTERM');
+  }
+  assert.equal(await exited, 0, output());
+  const invalid = body.match(/^grpc_stream_hold_invalid_frames_total\{stream="held",[^}]*rule="out_of_range"\} (\d+)$/m);
+  assert.ok(invalid && Number(invalid[1]) >= 5, body.split('\n').filter((l) => l.includes('hold_')).join('\n'));
+  assert.doesNotMatch(body, /grpc_stream_hold_invalid_frames_total\{[^}]*rule="(missing_field|mismatch)"/);
+  assert.equal(output().split('held stream frame failed validation').length - 1, 1, output());
+  assert.match(output(), /"rule":"out_of_range","error":"field \\"price\\"=1 is not a number <= 0"/);
+  assert.doesNotMatch(output(), /held stream reset/);
 });

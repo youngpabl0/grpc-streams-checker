@@ -90,8 +90,8 @@ const probeSuccessRatio = new client.Gauge({
 
 const HOLD_RESET_REASONS = ['silence', 'ended', 'error'];
 
-// Frame count and last frame time of every running hold, by series key. A frame
-// only updates these numbers; the two families below read them at scrape time.
+// Frame counts and last frame time of every running hold, by series key. A frame
+// only updates these numbers; the three families below read them at scrape time.
 const holds = new Map();
 const seriesKey = (labels) => JSON.stringify([labels.stream, labels.method, labels.addr, labels.dc]);
 
@@ -133,17 +133,47 @@ const holdFramesTotal = new client.Counter({
   },
 });
 
+const holdInvalidFramesTotal = new client.Counter({
+  name: 'grpc_stream_hold_invalid_frames_total',
+  help: 'Frames on the held subscription that failed the stream\'s expect rules, by rule (missing_field|mismatch|out_of_range).',
+  labelNames: ['stream', 'method', 'addr', 'dc', 'rule'],
+  registers: [register],
+  collect() {
+    for (const h of holds.values()) {
+      for (const [rule, n] of Object.entries(h.invalid)) {
+        const exported = h.invalidExported[rule] || 0;
+        if (n > exported) this.inc({ ...h.labels, rule }, n - exported);
+        h.invalidExported[rule] = n;
+      }
+    }
+  },
+});
+
+// The rule each `expect` key of a held stream can fail with.
+const HOLD_RULES = { fields: 'missing_field', match: 'mismatch', range: 'out_of_range' };
+
 /**
- * Start the series of a held subscription: the reset counters of every reason
- * and the frame counter at 0, so increase() sees the first reset.
+ * Start the series of a held subscription at 0, so increase() sees the first
+ * event: the reset counters of every reason, the frame counter, and the
+ * invalid frame counter of every rule the stream's `expect` sets.
  *
  * @param {object} labels { stream, method, addr, dc }
- * @return {object} { frames, lastFrameMs }: set these on every frame
+ * @param {object} [expect] the stream's expect rules
+ * @return {object} { frames, lastFrameMs, invalid }: on every frame set the
+ *   first two and add 1 to `invalid[rule]` for an invalid one
  */
-function startHoldSeries(labels) {
+function startHoldSeries(labels, expect) {
   for (const reason of HOLD_RESET_REASONS) holdResetsTotal.inc({ ...labels, reason }, 0);
   holdFramesTotal.inc(labels, 0);
-  const h = { labels, frames: 0, exported: 0, lastFrameMs: null };
+  const invalid = {};
+  for (const [key, rule] of Object.entries(HOLD_RULES)) {
+    if (!expect || expect[key] === undefined) continue;
+    invalid[rule] = 0;
+    holdInvalidFramesTotal.inc({ ...labels, rule }, 0);
+  }
+  const h = {
+    labels, frames: 0, exported: 0, lastFrameMs: null, invalid, invalidExported: {},
+  };
   holds.set(seriesKey(labels), h);
   return h;
 }
@@ -159,6 +189,7 @@ function removeHoldSeries(labels) {
   holds.delete(seriesKey(labels));
   for (const family of [holdDurationSeconds, holdLastFrame, holdFramesTotal]) family.remove(labels);
   for (const reason of HOLD_RESET_REASONS) holdResetsTotal.remove({ ...labels, reason });
+  for (const rule of Object.values(HOLD_RULES)) holdInvalidFramesTotal.remove({ ...labels, rule });
 }
 
 // ---- bookkeeping --------------------------------------------------------------
@@ -253,4 +284,5 @@ module.exports = {
   holdDurationSeconds,
   holdLastFrame,
   holdFramesTotal,
+  holdInvalidFramesTotal,
 };

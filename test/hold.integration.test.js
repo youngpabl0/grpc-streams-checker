@@ -40,7 +40,9 @@ function priceStream(call) {
     n += 1;
     if (symbol === 'STALL' && n > 5) return; // five frames, then open and silent
     if (symbol === 'END' && n > 3) { clearInterval(timer); call.end(); return; }
-    if (symbol !== 'SILENT') call.write({ symbol, price: 1, ts: Date.now() });
+    // FLIP: frames 4 to 6 come without a symbol, the others are valid
+    if (symbol === 'FLIP' && n >= 4 && n <= 6) call.write({ symbol: '', price: 1, ts: Date.now() });
+    else if (symbol !== 'SILENT') call.write({ symbol, price: 1, ts: Date.now() });
   }, 20);
   const cut = symbol === 'CUT' && setTimeout(() => {
     clearInterval(timer);
@@ -153,6 +155,24 @@ test('a server that ends the stream with OK: ended', async () => {
   const { events } = await hold(streamDef('END', 0.9), resetsOf(1));
   const [r] = ofType(events, 'reset');
   assert.deepEqual([r.reason, r.code, r.error, r.frames], ['ended', 'OK', null, 3]);
+});
+
+test('with expect, every held frame is validated; invalid frames neither end nor reset the stream', async () => {
+  const expect = { fields: ['symbol'], range: { price: { min: 0 } }, changes: ['ts'] };
+  const { events } = await hold(streamDef('FLIP', 0.9, { expect }), (ev) => ofType(ev, 'frame').length >= 10);
+  const frames = ofType(events, 'frame');
+  assert.deepEqual(frames.slice(0, 8).map((f) => f.rule), [
+    null, null, null, 'missing_field', 'missing_field', 'missing_field', null, null,
+  ]);
+  assert.equal(frames[3].error, 'field "symbol" is missing or empty');
+  assert.equal(frames[0].error, null);
+  assert.equal(ofType(events, 'reset').length + ofType(events, 'retry').length, 0);
+  assert.equal(ofType(events, 'delivering').length, 1);
+});
+
+test('without expect, held frames carry no rule', async () => {
+  const { events } = await hold(streamDef('FLIP', 0.9), (ev) => ofType(ev, 'frame').length >= 8);
+  assert.deepEqual([...new Set(ofType(events, 'frame').map((f) => `${f.rule} ${f.error}`))], ['null null']);
 });
 
 test('a target that is down: no reset, the backoff doubles up to 30 s', async () => {

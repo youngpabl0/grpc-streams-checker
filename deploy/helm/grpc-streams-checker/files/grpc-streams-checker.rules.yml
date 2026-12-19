@@ -13,8 +13,9 @@
 # failure falls between two rule evaluations (see the rules unit tests).
 # Streams checked less often than every few minutes (a per-stream
 # intervalSeconds) see the README, section Alerting.
-# GrpcStreamHoldResetting watches the long-lived subscription of streams
-# with "hold" in the config; without such streams it never fires.
+# GrpcStreamHoldResetting and GrpcStreamHoldInvalidFrames watch the
+# long-lived subscription of streams with "hold" in the config; without
+# such streams they never fire.
 #
 # The threshold alerts say that a stream is broken now. The error budget
 # alerts at the end of the group say that failed checks are spending the
@@ -159,6 +160,28 @@ groups:
             resets it; ended: the server closes it) and
             grpc_stream_hold_duration_seconds: streams cut at one fixed age,
             such as a proxy timeout, all land in one bucket.
+
+      # ------------------------------------------------------------------
+      # Long-lived subscribers get bad data: frames on the held subscription
+      # (streams with "hold" and "expect") kept failing the stream's expect
+      # rules for 5 minutes, while fresh streams may pass every check.
+      # ------------------------------------------------------------------
+      - alert: GrpcStreamHoldInvalidFrames
+        expr: >-
+          sum by (stream, method, addr, dc)
+          (increase(grpc_stream_hold_invalid_frames_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'gRPC stream {{ $labels.stream }}: held subscription gets invalid frames'
+          description: >-
+            Frames on the subscription the checker keeps open on
+            {{ $labels.stream }} ({{ $labels.addr }}, {{ $labels.dc }}) have
+            failed the stream's expect rules for 5 minutes. Clients that stay
+            subscribed get bad data even when fresh streams pass every check.
+            See grpc_stream_hold_invalid_frames_total{stream="{{ $labels.stream }}"}
+            by rule and the "held stream frame failed validation" log line.
 
       # ------------------------------------------------------------------
       # Nothing green for too long, even if individual checks flap.

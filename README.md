@@ -58,11 +58,13 @@ One bad stream never fails the run; every failure mode gets its own result label
 
 ## What it looks like
 
-The bundled Grafana dashboard, captured from the [demo stack](#demo-stack-one-command): nine
+The bundled Grafana dashboard, captured from the [demo stack](#demo-stack-one-command): ten
 streams, four of them healthy (two server streams, a bidirectional one and one over grpc-web through
 Envoy), a slow one, one with invalid payloads, one that never sends a frame, one that serves stale
-data, and a flaky one that fails and recovers in turn. Every panel is built on the checker's own
-metrics; the dashboard ships in
+data, a flaky one that fails and recovers in turn, and one that stalls after 20 seconds. The bottom
+row shows the [held subscriptions](#long-lived-subscription-hold): resets by reason, how long held
+streams lived before a reset, and invalid frames on a held stream. Every panel is built on the
+checker's own metrics; the dashboard ships in
 [`deploy/grafana/`](deploy/grafana/grpc-streams-checker-dashboard.json).
 
 ![Grafana dashboard of the demo stack, driven by grpc-streams-checker metrics](docs/dashboard.png)
@@ -90,6 +92,7 @@ node examples/demo-server.js --broken    # frames with empty fields → result: 
 node examples/demo-server.js --slow=2000 # sluggish producer        → max_inter_frame_ms grows
 node examples/demo-server.js --stale     # same cached tick forever → result: stale
 node examples/demo-server.js --error=UNAVAILABLE # stream fails with a status → result: error
+node examples/demo-server.js --stall=20  # frames for 20 s, then silent → checks pass, a held stream resets
 ```
 
 `--once` exits non-zero if any stream failed, so it works directly as a CI gate or cron probe.
@@ -111,14 +114,19 @@ docker compose up --build
 | Prometheus, alert rules | <http://localhost:9090/alerts> |
 | Checker metrics | <http://localhost:4777/metrics> |
 
-The stack checks nine streams: four healthy (`btc_quotes` and `eth_quotes`, the bidirectional
+The stack checks ten streams: four healthy (`btc_quotes` and `eth_quotes`, the bidirectional
 `btc_watch`, and `btc_quotes_web` over grpc-web through Envoy), one slow (`slow_quotes`: big
 inter-frame gaps, the occasional `insufficient_frames`), one with empty payloads (`broken_quotes`:
 `validation_failed`), one that opens and never sends a frame (`silent_quotes`: `timeout`), one that
 keeps re-sending one cached, ever older tick (`stale_quotes`: `stale` under a 10-second freshness
-rule), and one flaky server (`flaky_quotes`) that cycles through normal, slow, broken, silent and
-`UNAVAILABLE` every 3 minutes, so failures and recoveries show up on the graphs. Stop it with
-`docker compose down -v`.
+rule), and one flaky server (`flaky_quotes`, three probes per run) that cycles through normal, slow,
+broken, silent and `UNAVAILABLE` every 3 minutes, so failures and recoveries show up on the graphs.
+Two streams also hold a subscription open ([`hold`](#long-lived-subscription-hold)): `stalling_quotes`, whose server
+sends frames for 20 seconds and then keeps every stream open and silent, so each check passes while
+the held stream is reset by `silence` about every 26 seconds and `GrpcStreamHoldResetting` fires
+within a few minutes; and `broken_quotes`, whose held frames all fail its `expect` rule, so
+`grpc_stream_hold_invalid_frames_total` grows and `GrpcStreamHoldInvalidFrames` fires after 5
+minutes. Stop it with `docker compose down -v`.
 
 To have [Grafana Alloy](#grafana-alloy) scrape the checker instead of Prometheus, start the stack with
 `docker compose -f docker-compose.yml -f docker-compose.alloy.yml up --build`.
@@ -175,7 +183,7 @@ the variable at the top).
       "expect": {                          // payload validation, per frame
         "fields": ["symbol", "price", "ts"],      // must exist & be non-empty
         "match": { "symbol": "BTCUSD" }           // exact match…
-        // "match": { "symbol": "/^BTC/" }        // …or /regex/
+        // "match": { "symbol": "/^BTC/" }        // …or /regex/ (a broken one: exit code 2)
         // "range": { "price": { "min": 0 } },    // numeric bounds
         // "changes": ["ts"]                      // must change within a check
       },
@@ -382,19 +390,29 @@ periodic checks, and reports what happens to it:
 - It ends in one of three ways, a reset with a `reason`: `silence` (no frame for
   `maxSilenceSeconds` since the last one; the checker cancels the call), `ended` (the server closed
   the stream with status OK) or `error` (any other status, such as `UNAVAILABLE` from a proxy that
-  reset it). Then it is opened again after a backoff: 1 s, doubling up to 30 s, back to 1 s once a
-  frame arrives.
+  reset it; Envoy's route `max_stream_duration` ends the stream mostly as `INTERNAL`, an HTTP/2
+  `RST_STREAM`, and sometimes as `DEADLINE_EXCEEDED`, its `stream_idle_timeout` as `INTERNAL`). Then
+  it is opened again after a backoff: 1 s, doubling up to 30 s, back to 1 s once a frame arrives.
 - A reset counts only if the held stream delivered at least one frame since it was opened. An
   attempt that gets no frame (target down, a stream that never sends) is retried with the same
   backoff and logged, but it is no reset: the periodic check already reports that the stream gives
   no data, and the hold metrics mean "a working subscription was cut or went silent".
+- With `expect` on the stream, every held frame is also checked against its `fields`, `match` and
+  `range` rules, the same rules and wording as in a check. An invalid frame does not end or reset
+  the held stream; it counts in `grpc_stream_hold_invalid_frames_total{rule}` (`missing_field`,
+  `mismatch`, `out_of_range`). This catches a subscription that starts to deliver bad data after a
+  while, while every fresh stream of a check is still valid. `expect.changes` and `freshness` stay
+  with the check: they compare the frames of one check, and the held stream already resets by
+  `silence` when it delivers nothing.
 - Metrics (labels `stream`, `method`, `addr`, `dc`): `grpc_stream_hold_resets_total{reason}`
   (all three reasons start at 0), the histogram `grpc_stream_hold_duration_seconds` of how long a
   held stream lived before its reset (buckets 0.5 s, 1 s, 2 s, 5 s, 15 s, 30 s, 1 min, 5 min,
   15 min, 1 h, 6 h, 1 d: a proxy that cuts streams at one fixed age puts every observation in one
-  bucket), `grpc_stream_hold_last_frame_timestamp_seconds` (absent until the first frame) and
-  `grpc_stream_hold_frames_total` (its rate is the cadence a subscribed client sees). The last two
-  are read from memory at scrape time, so a fast stream costs no metric update per frame.
+  bucket), `grpc_stream_hold_last_frame_timestamp_seconds` (absent until the first frame),
+  `grpc_stream_hold_frames_total` (its rate is the cadence a subscribed client sees, invalid frames
+  included) and, for a stream with `expect`, `grpc_stream_hold_invalid_frames_total{rule}` (the
+  rules its `expect` sets start at 0). The last three are read from memory at scrape time, so a
+  fast stream costs no metric update per frame.
 
   ```promql
   # age of the data a subscribed client has, in seconds
@@ -404,14 +422,17 @@ periodic checks, and reports what happens to it:
   ```
 
 - The alert `GrpcStreamHoldResetting` (warning) fires when the held subscription of a stream was
-  reset 3 times or more in 30 minutes; see [Alerting](#alerting). There is no alert on the age of
+  reset 3 times or more in 30 minutes, `GrpcStreamHoldInvalidFrames` (warning) when its frames kept
+  failing the `expect` rules for 5 minutes; see [Alerting](#alerting). There is no alert on the age of
   the last frame: after a `silence` reset the stream is opened again and the age drops, so the age
   alone flaps. Use the expression above on dashboards.
 - Log lines: `held stream reset` (level 40) for every reset, with the stream labels and `reason`,
   `code` (gRPC status, `OK` for `ended`, `null` for `silence`), `ageSeconds`, `frames` and
   `error`; `held stream delivering` (level 30) on the first frame after every open, with the
   number of `resets` so far; `held stream got no frame, opening it again after a backoff` at level
-  40 for the first failed attempt in a row and at debug level for the next ones.
+  40 for the first failed attempt in a row and at debug level for the next ones; `held stream frame
+  failed validation` (level 40) on the first invalid frame after a valid one, with the `rule` and
+  `error` of that frame, so a run of invalid frames logs one line.
 - Choosing `maxSilenceSeconds`: above the longest normal gap between frames of the stream, with
   margin, the same reasoning as for the check budget. A stream that is quiet for a minute at night
   needs more than 60; a value below its normal gaps counts `silence` resets on a healthy stream.
@@ -420,8 +441,7 @@ periodic checks, and reports what happens to it:
   positive number (at most 2147483.647) stops the checker with exit code 2. A method that turns out
   to be bidirectional, client-streaming or unary when the schema loads is logged once
   (`stream cannot be held`, level 50) and not held.
-- Limits: one held stream sees one replica and one network path. Its frames are counted, not
-  validated (no `expect`, no `freshness`): the periodic check does that. A restart of the checker,
+- Limits: one held stream sees one replica and one network path. A restart of the checker,
   or a deploy of the server that closes the stream, causes a reset by design, which the alert's
   threshold allows for. `--once` holds nothing; `--only` holds only the streams it names. A config
   reload leaves the hold of an unchanged stream running; a removed or changed stream's hold is
@@ -652,13 +672,14 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 | `grpc_stream_hold_duration_seconds` | histogram | how long the held subscription lived before each reset |
 | `grpc_stream_hold_last_frame_timestamp_seconds` | gauge | when the held subscription last got a frame; absent until the first frame |
 | `grpc_stream_hold_frames_total` | counter | frames received on the held subscription |
+| `grpc_stream_hold_invalid_frames_total{rule}` | counter | held frames that failed the stream's `expect` rules: `missing_field`/`mismatch`/`out_of_range`; only for streams with `expect` |
 | `grpc_stream_last_success_timestamp_seconds` | gauge | when this stream last fully passed |
 | `grpc_stream_last_run_timestamp_seconds` | gauge | when the checker last completed a check of any stream |
 
 ## Alerting
 
 Ready-made Prometheus rules ship in
-[`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): ten threshold
+[`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): eleven threshold
 alerts with severities, `for:` windows, and runbook-style descriptions, plus two error budget alerts
 and the recording rules they use, copy-paste compatible with plain Prometheus `rule_files:` and with
 a prometheus-operator `PrometheusRule`.
@@ -667,7 +688,8 @@ The two kinds of alerts answer different questions:
 
 - **Threshold alerts** (`GrpcStreamDown`, `GrpcStreamFirstFrameSlow`, `GrpcStreamStuttering`,
   `GrpcStreamPayloadInvalid`, `GrpcStreamDataStale`, `GrpcStreamErrors`,
-  `GrpcStreamHoldResetting`, `GrpcStreamNoRecentSuccess`, `GrpcStreamsCheckerDead`,
+  `GrpcStreamHoldResetting`, `GrpcStreamHoldInvalidFrames`, `GrpcStreamNoRecentSuccess`,
+  `GrpcStreamsCheckerDead`,
   `GrpcStreamSeriesAbsent`): a stream or the checker is broken now.
 - **Error budget alerts** (`GrpcStreamErrorBudgetBurnFast`, `GrpcStreamErrorBudgetBurnSlow`): failed
   checks are spending the error budget of an SLO, even when no single failure lasts long enough for
@@ -691,6 +713,12 @@ cut, about 15 minutes after the first, and keeps it firing while the cuts go on.
 stop, it resolves when 30 minutes hold fewer than 3. Two or three resets in 30 minutes from
 separate deploys or restarts can fire it too; raise the threshold if your deploys come that often.
 The description points to the counter by `reason` and the duration histogram.
+
+`GrpcStreamHoldInvalidFrames` (warning) watches streams with both `hold` and `expect`:
+`sum by (stream, method, addr, dc) (increase(grpc_stream_hold_invalid_frames_total[5m])) > 0` for 5
+minutes, so it fires when invalid frames keep arriving on the held subscription for about 5
+minutes, and a single bad frame does not fire it. Fresh streams may pass every check meanwhile;
+when they fail too, `GrpcStreamPayloadInvalid` and `GrpcStreamDown` fire as well.
 
 ### Error budget alerts
 
@@ -811,7 +839,7 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
 
 Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
 and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.7.0 -f my-values.yaml`.
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.8.0 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.

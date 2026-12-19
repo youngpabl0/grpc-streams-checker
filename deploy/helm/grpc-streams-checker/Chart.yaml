@@ -4,8 +4,8 @@ apiVersion: v2
 name: grpc-streams-checker
 description: Synthetic monitoring for gRPC streams, with Prometheus metrics and ready-made alert rules.
 type: application
-version: 0.7.0
-appVersion: "2.5.0"
+version: 0.8.0
+appVersion: "2.6.0"
 home: https://github.com/youngpabl0/grpc-streams-checker
 sources:
   - https://github.com/youngpabl0/grpc-streams-checker
@@ -27,17 +27,17 @@ annotations:
     - name: Source
       url: https://github.com/youngpabl0/grpc-streams-checker
     - name: Configuration
-      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.5.0/README.md#configuration
+      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.6.0/README.md#configuration
   artifacthub.io/changes: |
     - kind: added
-      description: Optional per-stream hold keeps one long-lived subscription open next to the checks and counts its resets by reason (silence, ended, error); new metrics grpc_stream_hold_resets_total, grpc_stream_hold_duration_seconds, grpc_stream_hold_last_frame_timestamp_seconds, grpc_stream_hold_frames_total
+      description: Held subscriptions of streams with expect validate every frame against the fields, match and range rules; new metric grpc_stream_hold_invalid_frames_total
     - kind: added
-      description: Alert GrpcStreamHoldResetting (warning) when the held subscription of a stream is reset 3 times or more in 30 minutes
+      description: Alert GrpcStreamHoldInvalidFrames (warning) when frames on the held subscription keep failing the expect rules for 5 minutes
     - kind: changed
-      description: Runs application version 2.5.0
+      description: Runs application version 2.6.0
   artifacthub.io/images: |
     - name: grpc-streams-checker
-      image: ghcr.io/youngpabl0/grpc-streams-checker:2.5.0
+      image: ghcr.io/youngpabl0/grpc-streams-checker:2.6.0
       platforms:
         - linux/amd64
         - linux/arm64

@@ -4,6 +4,9 @@
  */
 'use strict';
 
+// Compiled `match` regexes by their config string: a held stream validates every frame.
+const regexes = new Map();
+
 /**
  * Validate one decoded frame against the stream's `expect` rules.
  *
@@ -33,7 +36,8 @@ function validateFrame(frame, expect) {
   for (const [path, expected] of Object.entries(rules.match || {})) {
     const actual = dig(frame, path);
     if (typeof expected === 'string' && expected.length > 2 && expected.startsWith('/') && expected.endsWith('/')) {
-      const re = new RegExp(expected.slice(1, -1));
+      let re = regexes.get(expected);
+      if (!re) regexes.set(expected, (re = new RegExp(expected.slice(1, -1))));
       if (!re.test(String(actual))) {
         return { ok: false, rule: 'mismatch', detail: `field "${path}"="${actual}" !~ ${expected}` };
       }
