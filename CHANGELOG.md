@@ -5,6 +5,38 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-19
+
+### Added
+- `probesPerRun`, an optional per-stream setting (an integer from 1 to
+  100, default 1). With K above 1 every run makes K calls of the stream at
+  the same time, each on its own connection, so a run reaches more than one
+  replica behind a balancer, including one that picks a backend per
+  connection. The run is one check and is `ok` only if every probe is `ok`;
+  otherwise it carries the result, code, error and failed rule of the first
+  failed probe. `grpc_stream_up`, `grpc_stream_check_total`, the error
+  budget alerts, the state webhook and `--once` count it once. README
+  section "Several probes per run".
+- Gauge `grpc_stream_probe_success_ratio`: the share of the probes of the
+  last check that passed, 0 to 1, exported only for streams with
+  `probesPerRun` above 1 and removed with the stream's other series on a
+  config reload.
+- Check log fields `probes` and `probesOk` (`null` with one probe).
+- The dashboard panel "Success rate by stream" shows the probe success
+  ratio of streams with several probes.
+
+### Changed
+- With several probes the measurements of a check are the worst of its
+  probes: the longest time to first frame, the largest gap and data age,
+  the fewest frames. The first-frame histogram gets one observation per
+  check (the slowest probe) when every probe got a frame;
+  `grpc_stream_frames_total` counts the frames of all probes. Streams
+  without `probesPerRun` behave exactly as before.
+- The `GrpcStreamDown` description explains that a probe success ratio
+  between 0 and 1 means some replicas answer and some do not. The alert
+  expression and `for:` are unchanged.
+- Helm chart 0.6.0 with appVersion 2.4.0.
+
 ## [2.3.0] - 2026-12-19
 
 ### Added

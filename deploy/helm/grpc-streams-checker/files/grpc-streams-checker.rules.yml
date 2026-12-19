@@ -24,7 +24,7 @@ groups:
       # ------------------------------------------------------------------
       # The failure every other probe misses: the stream is not serving
       # valid data (no frames, too few frames, a first frame or a gap over the
-      # stream's limits, or payloads failed validation).
+      # stream's limits, or payloads failed validation), on any of its probes.
       # ------------------------------------------------------------------
       - alert: GrpcStreamDown
         expr: grpc_stream_up == 0
@@ -39,7 +39,11 @@ groups:
             required, a first frame or a gap over the stream's limits, or
             payload validation failures. Check
             grpc_stream_check_total{stream="{{ $labels.stream }}"} by result
-            for the exact failure mode.
+            for the exact failure mode. With probesPerRun above 1 a check
+            fails when any of its probes fails;
+            grpc_stream_probe_success_ratio{stream="{{ $labels.stream }}"}
+            between 0 and 1 means some replicas behind the balancer answer
+            and some do not.
 
       # ------------------------------------------------------------------
       # Early warning: the first frame is getting slow before going dark.

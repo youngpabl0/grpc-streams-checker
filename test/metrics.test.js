@@ -80,3 +80,17 @@ test('the gauge grpc_stream_first_frame_ms is gone; the histogram replaces it', 
   assert.equal(metrics.register.getSingleMetric('grpc_stream_first_frame_ms'), undefined);
   assert.ok(metrics.register.getSingleMetric('grpc_stream_first_frame_duration_seconds'));
 });
+
+test('the probe success ratio follows the last check of several probes and goes when a check has one probe', async () => {
+  const framesTotal = async () => (await series('grpc_stream_frames_total'))[0].value;
+  metrics.recordCheck(labels, result());
+  assert.deepEqual(await series('grpc_stream_probe_success_ratio'), []);
+  const before = await framesTotal();
+  metrics.recordCheck(labels, result({ result: 'timeout', frames: 0, framesReceived: 10, probes: 6, probesOk: 5 }));
+  assert.deepEqual((await series('grpc_stream_probe_success_ratio')).map((v) => v.value), [5 / 6]);
+  assert.equal(await framesTotal(), before + 10, 'frames of all probes count');
+  metrics.recordCheck(labels, result({ result: 'error', frames: 0, framesReceived: 0, probes: 6, probesOk: 0 }));
+  assert.deepEqual((await series('grpc_stream_probe_success_ratio')).map((v) => v.value), [0]);
+  metrics.recordCheck(labels, result());
+  assert.deepEqual(await series('grpc_stream_probe_success_ratio'), []);
+});

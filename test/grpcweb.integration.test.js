@@ -4,7 +4,8 @@
  *
  * grpc-web checks against an in-process HTTP server that speaks grpc-web
  * framing the way Envoy's grpc_web filter does: ok, timeout, validation_failed,
- * stale, a non-zero grpc-status in trailers or in the headers, HTTP 503.
+ * stale, a non-zero grpc-status in trailers or in the headers, HTTP 503,
+ * one connection per probe.
  */
 'use strict';
 
@@ -36,7 +37,7 @@ function handle(req, res) {
   req.on('end', () => {
     const [frame] = createFrameParser().push(Buffer.concat(chunks));
     const { symbol } = priceStream.requestDeserialize(frame.data);
-    seen.push({ symbol, path: req.url, headers: req.headers });
+    seen.push({ symbol, path: req.url, headers: req.headers, port: req.socket.remotePort });
 
     if (symbol === 'HTTP503') {
       res.writeHead(503);
@@ -109,6 +110,16 @@ test('grpc-web: healthy stream -> ok with the usual assertions; headers and path
   assert.equal(req.headers.authorization, 'Bearer secret');
   assert.equal(req.headers['x-tenant'], 't1');
   assert.equal(req.headers['grpc-timeout'], '3S');
+});
+
+test('grpc-web: every probe of probesPerRun has its own connection, in every run', async () => {
+  for (let run = 0; run < 2; run += 1) {
+    const out = await checkStream(webDef('WEBPROBES', { probesPerRun: 3 }), opts({ minFrames: 2 }));
+    assert.deepEqual([out.result, out.probes, out.probesOk], ['ok', 3, 3], out.error);
+  }
+  const ports = seen.filter((r) => r.symbol === 'WEBPROBES').map((r) => r.port);
+  assert.equal(ports.length, 6);
+  assert.equal(new Set(ports).size, 6, `client ports: ${ports.join(' ')}`);
 });
 
 test('grpc-web: silent stream -> timeout', async () => {

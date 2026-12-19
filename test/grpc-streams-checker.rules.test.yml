@@ -76,7 +76,10 @@ tests:
                 no frames, fewer frames than required, a first frame or a gap
                 over the stream's limits, or payload validation failures. Check
                 grpc_stream_check_total{stream="five"} by result for the exact
-                failure mode.
+                failure mode. With probesPerRun above 1 a check fails when any of
+                its probes fails; grpc_stream_probe_success_ratio{stream="five"}
+                between 0 and 1 means some replicas behind the balancer answer
+                and some do not.
       - eval_time: 8m
         alertname: GrpcStreamDown
         exp_alerts:
@@ -94,7 +97,10 @@ tests:
                 no frames, fewer frames than required, a first frame or a gap
                 over the stream's limits, or payload validation failures. Check
                 grpc_stream_check_total{stream="five"} by result for the exact
-                failure mode.
+                failure mode. With probesPerRun above 1 a check fails when any of
+                its probes fails; grpc_stream_probe_success_ratio{stream="five"}
+                between 0 and 1 means some replicas behind the balancer answer
+                and some do not.
           - exp_labels:
               alertname: GrpcStreamDown
               severity: critical
@@ -109,7 +115,10 @@ tests:
                 no frames, fewer frames than required, a first frame or a gap
                 over the stream's limits, or payload validation failures. Check
                 grpc_stream_check_total{stream="late"} by result for the exact
-                failure mode.
+                failure mode. With probesPerRun above 1 a check fails when any of
+                its probes fails; grpc_stream_probe_success_ratio{stream="late"}
+                between 0 and 1 means some replicas behind the balancer answer
+                and some do not.
 
   # The checker in "dev" completes a run every 30s until 5m, then dies and
   # its series vanishes; the checker in "prod" keeps running.

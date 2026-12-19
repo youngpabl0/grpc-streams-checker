@@ -104,6 +104,9 @@ async function loadService(streamDef, ctx) {
  * grpc-web (HTTP, `application/grpc-web+proto`) like a browser client's,
  * with the same assertions.
  *
+ * With `streamDef.probesPerRun` K above 1 the run makes K calls at once, each
+ * on its own connection, and resolves to their merged outcome (mergeProbes).
+ *
  * @param {object} streamDef stream definition from config
  * @param {object} opts { addr, tls, timeoutMs, minFrames, auth, includeDirs }
  * @return {Promise<{
@@ -111,23 +114,28 @@ async function loadService(streamDef, ctx) {
  *           'validation_failed'|'stale'|'error',
  *   firstFrameMs: number, maxGapMs: number, frames: number,
  *   code: ?string, error: ?string, failedRule: ?string,
- *   dataAgeSeconds: ?number  (largest data age seen, only with streamDef.freshness)
+ *   dataAgeSeconds: ?number  (largest data age seen, only with streamDef.freshness),
+ *   probes, probesOk, framesReceived: number  (only with probesPerRun above 1)
  * }>}
  */
 function checkStream(streamDef, opts) {
   const target = streamDef.addr || opts.addr;
   const useTls = streamDef.tls !== undefined ? streamDef.tls : opts.tls;
   const creds = useTls ? grpc.credentials.createSsl() : grpc.credentials.createInsecure();
-  const ctx = { target, useTls, creds, opts };
+  const probes = streamDef.probesPerRun || 1;
+  // Several probes each take their own connection: grpc-js otherwise shares one
+  // connection between clients of the same target through its global subchannel
+  // pool, and a balancer that picks a backend per connection would see one client.
+  const ctx = { target, useTls, creds, opts, ownConnection: probes > 1 };
 
   return loadService(streamDef, ctx).then(
-    (ServiceCtor) => runStream(ServiceCtor, streamDef, ctx),
-    (err) => ({
+    (ServiceCtor) => Promise.all(Array.from({ length: probes }, () => runStream(ServiceCtor, streamDef, ctx))),
+    (err) => Array(probes).fill({
       result: 'error', firstFrameMs: 0, maxGapMs: 0, frames: 0,
       code: err.code !== undefined && grpc.status[err.code] ? grpc.status[err.code] : null,
       error: err.message, failedRule: null, dataAgeSeconds: null,
     }),
-  ).then((out) => {
+  ).then(mergeProbes).then((out) => {
     // Any error drops the cached descriptors: a failed lookup is retried and a
     // server redeployed with a changed schema is re-resolved on the next run.
     if (streamDef.reflection && out.result === 'error') {
@@ -135,6 +143,31 @@ function checkStream(streamDef, opts) {
     }
     return out;
   });
+}
+
+/**
+ * One outcome for a run of several probes (`probesPerRun`); a single probe's
+ * outcome is returned as it is. The run is ok only if every probe is ok;
+ * otherwise result, code, error and failedRule come from the first failed
+ * probe. The timings and the data age are the largest any probe measured,
+ * `frames` the fewest any probe got, so the first-frame histogram and the gap
+ * gauge, which need `frames`, are fed only when every probe measured them.
+ * Added: `framesReceived` (all probes together), `probes` and `probesOk`.
+ */
+function mergeProbes(outs) {
+  if (outs.length === 1) return outs[0];
+  const failed = outs.find((o) => o.result !== 'ok');
+  const ages = outs.map((o) => o.dataAgeSeconds).filter((a) => a != null);
+  return {
+    ...(failed || outs[0]),
+    firstFrameMs: Math.max(...outs.map((o) => o.firstFrameMs)),
+    maxGapMs: Math.max(...outs.map((o) => o.maxGapMs)),
+    frames: Math.min(...outs.map((o) => o.frames)),
+    framesReceived: outs.reduce((sum, o) => sum + o.frames, 0),
+    dataAgeSeconds: ages.length ? Math.max(...ages) : null,
+    probes: outs.length,
+    probesOk: outs.filter((o) => o.result === 'ok').length,
+  };
 }
 
 function runStream(ServiceCtor, streamDef, ctx) {
@@ -147,7 +180,8 @@ function runStream(ServiceCtor, streamDef, ctx) {
     const requests = clientStream ? streamDef.requests || [streamDef.request || {}] : [];
     const minFrames = clientStream && !bidi ? 1 : streamDef.minFrames || opts.minFrames || 1;
     const grpcWeb = streamDef.transport === 'grpc-web';
-    const clientInstance = grpcWeb ? null : new ServiceCtor(target, creds);
+    const clientInstance = grpcWeb ? null
+      : new ServiceCtor(target, creds, ctx.ownConnection ? { 'grpc.use_local_subchannel_pool': 1 } : {});
     // expect.changes: the first value of each listed field, and the fields seen with another value since
     const changes = (streamDef.expect && streamDef.expect.changes) || [];
     const firstValues = new Map();
@@ -309,4 +343,4 @@ function runStream(ServiceCtor, streamDef, ctx) {
   });
 }
 
-module.exports = { checkStream, clearCaches };
+module.exports = { checkStream, clearCaches, mergeProbes };

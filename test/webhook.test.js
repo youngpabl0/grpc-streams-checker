@@ -161,11 +161,15 @@ test('every check logs one record with a fixed set of fields', async (t) => {
   const lines = [];
   mock.method(logger, 'info', (obj) => { if (obj && obj.result) lines.push(obj); });
   mock.method(logger, 'warn', (obj) => { if (obj && obj.result) lines.push(obj); });
-  const file = tmpConfig({ addr: 'x:1', dc: 'hooklog', streams: [stream('a'), stream('b'), stream('c')] });
+  const file = tmpConfig({ addr: 'x:1', dc: 'hooklog', streams: [stream('a'), stream('b'), stream('c'), stream('d')] });
   const GAP = { ...OK, result: 'frame_gap', maxGapMs: 2500, error: '2500ms between frames 2 and 3, limit 1000ms' };
-  run(t, file, { a: [OK], b: [DOWN], c: [GAP] });
-  await waitFor(() => lines.length === 3);
-  const fields = ['stream', 'method', 'addr', 'dc', 'result', 'code', 'frames', 'firstFrameMs', 'maxGapMs', 'dataAgeSeconds', 'durationMs', 'failedRule', 'error'];
+  const PROBES = { ...DOWN, result: 'timeout', code: null, framesReceived: 6, probes: 3, probesOk: 2 };
+  run(t, file, { a: [OK], b: [DOWN], c: [GAP], d: [PROBES] });
+  await waitFor(() => lines.length === 4);
+  const fields = [
+    'stream', 'method', 'addr', 'dc', 'result', 'code', 'frames', 'firstFrameMs', 'maxGapMs', 'dataAgeSeconds', 'durationMs',
+    'failedRule', 'error', 'probes', 'probesOk',
+  ];
   for (const line of lines) {
     assert.deepEqual(Object.keys(line).sort(), [...fields].sort());
     assert.ok(Number.isInteger(line.durationMs) && line.durationMs >= 0);
@@ -175,6 +179,9 @@ test('every check logs one record with a fixed set of fields', async (t) => {
   assert.equal(lines.find((l) => l.stream === 'a').dataAgeSeconds, null);
   const c = lines.find((l) => l.stream === 'c');
   assert.deepEqual([c.result, c.maxGapMs], ['frame_gap', 2500]);
+  assert.deepEqual([c.probes, c.probesOk], [null, null]);
+  const d = lines.find((l) => l.stream === 'd');
+  assert.deepEqual([d.result, d.probes, d.probesOk], ['timeout', 3, 2]);
 });
 
 test('config: webhook url and headers are validated and expand env vars, problems hide the values', () => {

@@ -189,6 +189,22 @@ test('maxGapMs and expect.changes need an effective minFrames of 2 or more', () 
   assert.equal(load({ streams: [{ ...frozen, minFrames: 2 }] }).streams.length, 1);
 });
 
+test('probesPerRun: an integer from 1 to 100, absent by default', () => {
+  const load = (extra) => loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, ...extra }] }), {});
+  assert.equal(load({}).streams[0].probesPerRun, undefined);
+  assert.equal(load({ probesPerRun: 1 }).streams[0].probesPerRun, 1);
+  assert.equal(load({ probesPerRun: 100, transport: 'grpc-web' }).streams[0].probesPerRun, 100);
+  const bad = [
+    [0, /stream "s1": "probesPerRun" must be a positive number, got 0/],
+    [-3, /"probesPerRun" must be a positive number, got -3/],
+    [2.5, /"probesPerRun" must be a positive integer, got 2.5/],
+    ['3', /"probesPerRun" must be a positive number, got "3"/],
+    [101, /"probesPerRun" must be at most 100, got 101/],
+    [5000, /"probesPerRun" must be at most 100, got 5000/],
+  ];
+  for (const [value, re] of bad) assert.throws(() => load({ probesPerRun: value }), re);
+});
+
 test('transport: grpc and grpc-web load, anything else is named', () => {
   for (const transport of ['grpc', 'grpc-web']) {
     const cfg = loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, transport }] }), {});

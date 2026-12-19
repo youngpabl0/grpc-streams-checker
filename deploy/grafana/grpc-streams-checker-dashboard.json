@@ -591,7 +591,7 @@
       "id": 8,
       "type": "timeseries",
       "title": "Success rate by stream",
-      "description": "Share of checks with result=ok, 5m window.",
+      "description": "Share of checks with result=ok, 5m window. Streams with probesPerRun above 1 add a second line: the share of ok probes in the last check (grpc_stream_probe_success_ratio).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -611,6 +611,16 @@
           "expr": "(sum by (stream) (rate(grpc_stream_check_total{stream=~\"$stream\",result=\"ok\"}[5m])) or 0 * sum by (stream) (rate(grpc_stream_check_total{stream=~\"$stream\"}[5m]))) / sum by (stream) (rate(grpc_stream_check_total{stream=~\"$stream\"}[5m]))",
           "legendFormat": "{{stream}}",
           "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max by (stream) (grpc_stream_probe_success_ratio{stream=~\"$stream\"})",
+          "legendFormat": "{{stream}} probes ok, last check",
+          "refId": "B",
           "range": true
         }
       ],

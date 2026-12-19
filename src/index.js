@@ -59,6 +59,8 @@ async function checkOnce(cfg, s, live = () => true) {
     durationMs: Date.now() - started,
     failedRule: out.failedRule ?? null,
     error: out.error ?? null,
+    probes: out.probes ?? null,
+    probesOk: out.probesOk ?? null,
   };
   if (out.result === 'ok') logger.info(line, 'stream ok');
   else logger.warn(line, 'stream check failed');

@@ -168,6 +168,7 @@ the variable at the top).
       // "maxFirstFrameMs": 2000,          // first frame later than this -> result: slow_first_frame
       // "maxGapMs": 3000,                 // gap between frames over this -> result: frame_gap
       "intervalSeconds": 300,              // per-stream override: check this stream every 5 minutes
+      // "probesPerRun": 3,                // calls per run at once, each on its own connection (1 to 100)
       "addr": "other-host:443",            // per-stream override
       "tls": true,                         // per-stream override
       "expect": {                          // payload validation, per frame
@@ -312,6 +313,48 @@ definition:
 - The bundled alert rules are tuned for checks every 30 seconds; see [Alerting](#alerting) for
   streams checked much less often.
 
+### Several probes per run
+
+A stream behind a balancer is often served by several replicas. If one replica accepts the stream
+and never sends a frame, the clients that land on it get nothing, but a check that opens one
+stream per run reaches one replica per run and fails only now and then: with one silent replica of
+three, about one run in three. `GrpcStreamDown` needs 2 minutes of failed checks in a row, so it
+may never fire. With `probesPerRun` one run makes that many calls of the stream at the same time:
+
+```json
+"probesPerRun": 3
+```
+
+- Each probe opens its own connection (the tests count the client connections at the server), so
+  a balancer that picks a backend per connection, such as a TCP load balancer or a Kubernetes
+  Service through kube-proxy, can send each probe to another replica, and one that picks per call
+  sees K separate calls. grpc-web probes are separate HTTP requests, each on its own connection
+  too.
+- The run is one check: it is `ok` only if every probe is `ok`. Otherwise the run takes the result,
+  code, error and failed rule of the first failed probe. `grpc_stream_up`,
+  `grpc_stream_check_total`, the error budget alerts, the state webhook and `--once` (with `--only`
+  as well) count the run once.
+- The measurements of the run are the worst of its probes: the longest time to first frame, the
+  largest gap and data age, the fewest frames. The first-frame histogram gets one observation per
+  run, the slowest probe's, and only when every probe got a frame; the gap gauge, likewise, only
+  when every probe measured a gap. `grpc_stream_frames_total` counts the frames of all probes.
+- `grpc_stream_probe_success_ratio` is the share of probes that passed in the last check, from 0
+  to 1, exported only for streams with `probesPerRun` above 1. A value between 0 and 1 while the
+  stream fails says that some replicas answer and some do not; 0 says that none answers. The check
+  log line carries `probes` and `probesOk` (`null` with one probe).
+- How many: with a strict round robin over N replicas and no other client in between, N probes
+  reach every replica on every run. When the pick is random, or other traffic moves the rotation,
+  one run misses one broken replica of N with a chance of ((N-1)/N)^K for K probes: for one broken
+  replica of 3, K = 3 misses it in about 30% of runs (8/27) and K = 6 in about 9% (64/729),
+  against 67% with one probe.
+- The cost: every run opens K streams at once, on K connections, and K times the server work. The
+  value must be an integer from 1 to 100 (default 1, one probe, the behaviour without the
+  setting); a bad value stops the checker with exit code 2 and names the stream.
+- A bidirectional or client-streaming probe sends its `requests` and `teardown` like a single check
+  does, once per probe.
+- The probes still see the service from where the checker runs: one network path, one zone, one
+  balancer in front. Replicas that this balancer does not route to stay unchecked.
+
 ### Reloading the config
 
 In daemon mode the checker picks up a changed config without a restart: on `SIGHUP`
@@ -348,6 +391,7 @@ same fields, `null` where the check measured nothing:
 | `dataAgeSeconds` | largest data age seen (streams with `freshness`) |
 | `durationMs` | wall time of the check |
 | `failedRule`, `error` | the failed payload rule and the error message |
+| `probes`, `probesOk` | probes in the check and how many passed ([`probesPerRun`](#several-probes-per-run) above 1) |
 
 With a top-level `webhook` the checker also POSTs a JSON body when a stream changes state, so a
 chat or paging tool hears about it without Prometheus in the path:
@@ -524,12 +568,13 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 | `grpc_stream_up` | gauge | 1 = last check passed (frames arrived **and** payloads valid) |
 | `grpc_stream_check_total{result}` | counter | checks by outcome: `ok`/`timeout`/`insufficient_frames`/`slow_first_frame`/`frame_gap`/`validation_failed`/`stale`/`error` |
 | `grpc_stream_error_total{code}` | counter | failures by gRPC status code (`UNAVAILABLE`, `DEADLINE_EXCEEDED`, …) |
-| `grpc_stream_first_frame_duration_seconds` | histogram | time to first frame of every check that got a frame (percentiles over time) |
+| `grpc_stream_first_frame_duration_seconds` | histogram | time to first frame of every check that got a frame (percentiles over time); with several probes the slowest, when every probe got one |
 | `grpc_stream_max_inter_frame_ms` | gauge | worst gap between frames within the last check (sustained-flow health); absent after a check with fewer than two frames |
 | `grpc_stream_frames_last_check` | gauge | frames received in the last check |
-| `grpc_stream_frames_total` | counter | frames received, ever |
+| `grpc_stream_frames_total` | counter | frames received, ever (all probes of a check) |
 | `grpc_stream_validation_fail_total{rule}` | counter | payload failures: `missing_field`/`mismatch`/`out_of_range`/`frozen`/`invalid_timestamp` |
 | `grpc_stream_data_age_seconds` | gauge | largest age of the data in the frames of the last check (streams with a `freshness` rule); absent after a check that measured no data age |
+| `grpc_stream_probe_success_ratio` | gauge | share of the probes of the last check that passed, 0 to 1; only for streams with [`probesPerRun`](#several-probes-per-run) above 1 |
 | `grpc_stream_last_success_timestamp_seconds` | gauge | when this stream last fully passed |
 | `grpc_stream_last_run_timestamp_seconds` | gauge | when the checker last completed a check of any stream |
 
@@ -556,7 +601,9 @@ at the default 30-second interval, 6 when the first failure falls between two ru
 Per-stream limits in the config ([`maxFirstFrameMs`, `maxGapMs`](#timing-and-content-assertions))
 fail the check itself, so `GrpcStreamDown` and the error budget alerts react to a slow first frame or
 a gap on that stream; `GrpcStreamFirstFrameSlow` and `GrpcStreamStuttering` keep one global
-threshold for all streams.
+threshold for all streams. A stream with [`probesPerRun`](#several-probes-per-run) fails a check when
+any probe fails; if `GrpcStreamDown` fires while `grpc_stream_probe_success_ratio` of that stream is
+between 0 and 1, some replicas behind the balancer answer and some do not.
 
 ### Error budget alerts
 
@@ -677,7 +724,7 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
 
 Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
 and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.5.0 -f my-values.yaml`.
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.6.0 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.

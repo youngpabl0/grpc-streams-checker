@@ -79,6 +79,13 @@ const dataAgeSeconds = new client.Gauge({
   registers: [register],
 });
 
+const probeSuccessRatio = new client.Gauge({
+  name: 'grpc_stream_probe_success_ratio',
+  help: 'Share of the probes of the last check that passed, 0 to 1, for streams with probesPerRun above 1.',
+  labelNames: ['stream', 'method', 'addr', 'dc'],
+  registers: [register],
+});
+
 // ---- bookkeeping --------------------------------------------------------------
 
 const lastSuccess = new client.Gauge({
@@ -101,7 +108,8 @@ const lastRun = new client.Gauge({
  * The last-value gauges of the check's measurements (largest inter-frame gap,
  * data age) are set only when this check measured them; otherwise the stream's
  * series is removed, so a stream that is down goes absent instead of showing
- * the last good value.
+ * the last good value. The probe success ratio exists only for a check of
+ * several probes.
  *
  * @param {object} labels { stream, method, addr, dc }
  * @param {object} out result of checkStream()
@@ -112,20 +120,23 @@ function recordCheck(labels, out) {
   if (out.code) errorTotal.inc({ ...labels, code: out.code });
   if (out.failedRule) validationFailTotal.inc({ ...labels, rule: out.failedRule });
 
-  if (out.frames > 0) {
-    firstFrameSeconds.observe(labels, out.firstFrameMs / 1000);
-    framesTotal.inc(labels, out.frames);
-  }
+  if (out.frames > 0) firstFrameSeconds.observe(labels, out.firstFrameMs / 1000);
+  const received = out.framesReceived ?? out.frames;
+  if (received > 0) framesTotal.inc(labels, received);
   framesLastCheck.set(labels, out.frames);
   if (out.frames > 1) maxInterFrameMs.set(labels, out.maxGapMs);
   else maxInterFrameMs.remove(labels);
   if (out.dataAgeSeconds != null) dataAgeSeconds.set(labels, out.dataAgeSeconds);
   else dataAgeSeconds.remove(labels);
+  if (out.probes) probeSuccessRatio.set(labels, out.probesOk / out.probes);
+  else probeSuccessRatio.remove(labels);
   if (out.result === 'ok') lastSuccess.set(labels, Math.floor(Date.now() / 1000));
 }
 
 // Every family keyed by a stream; the last three carry one more label.
-const STREAM_FAMILIES = [up, firstFrameSeconds, maxInterFrameMs, framesLastCheck, framesTotal, dataAgeSeconds, lastSuccess];
+const STREAM_FAMILIES = [
+  up, firstFrameSeconds, maxInterFrameMs, framesLastCheck, framesTotal, dataAgeSeconds, probeSuccessRatio, lastSuccess,
+];
 const STREAM_FAMILIES_EXTRA_LABEL = [checkTotal, errorTotal, validationFailTotal];
 
 /**
@@ -156,6 +167,7 @@ module.exports = {
   framesTotal,
   validationFailTotal,
   dataAgeSeconds,
+  probeSuccessRatio,
   lastSuccess,
   lastRun,
 };

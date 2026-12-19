@@ -36,7 +36,10 @@ async function exported(dc) {
 const hasStream = (lines, name) => lines.some((l) => l.includes(`stream="${name}"`));
 
 // A check result that touches every per-stream family, extra-label counters included.
-const result = { result: 'validation_failed', frames: 3, firstFrameMs: 100, maxGapMs: 10, dataAgeSeconds: 1, code: 'UNAVAILABLE', failedRule: 'fields', error: 'x' };
+const result = {
+  result: 'validation_failed', frames: 3, firstFrameMs: 100, maxGapMs: 10, dataAgeSeconds: 1, code: 'UNAVAILABLE', failedRule: 'fields', error: 'x',
+  framesReceived: 9, probes: 3, probesOk: 2,
+};
 
 function setup(t, dc, names) {
   mock.timers.enable({ apis: ['setInterval'] });
@@ -54,6 +57,7 @@ test('a valid reload swaps the stream set, reschedules it and removes the series
   await flush();
   let lines = await exported('reload-ok');
   assert.ok(hasStream(lines, 'a') && hasStream(lines, 'b'));
+  assert.ok(lines.some((l) => l.startsWith('grpc_stream_probe_success_ratio') && l.includes('stream="b"')));
 
   writeConfig(file, 'reload-ok', ['a', 'c']);
   assert.equal(await runner.reload(file), true);

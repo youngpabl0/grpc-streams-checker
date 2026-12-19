@@ -26,6 +26,9 @@ const NUMBERS = [
   ['minFrames', 'MIN_FRAMES', 1, true, Infinity],
 ];
 
+// probesPerRun opens that many streams at once on every run; the cap stops a typo.
+const MAX_PROBES_PER_RUN = 100;
+
 /** Why `value` is not a usable positive number, or null if it is. */
 function numberProblem(value, integer, max) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 'must be a positive number';
@@ -102,6 +105,7 @@ function loadConfig(configPath, env = process.env) {
       ['timeoutMs', false, MAX_TIMER_MS], ['minFrames', true, Infinity],
       ['requestDelayMs', false, MAX_TIMER_MS], ['intervalSeconds', false, MAX_TIMER_MS / 1000],
       ['maxFirstFrameMs', false, MAX_TIMER_MS], ['maxGapMs', false, MAX_TIMER_MS],
+      ['probesPerRun', true, MAX_PROBES_PER_RUN],
     ];
     for (const [key, integer, max] of streamNumbers) {
       const problem = s[key] === undefined ? null : numberProblem(s[key], integer, max);
