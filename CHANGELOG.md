@@ -5,6 +5,43 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-19
+
+### Added
+- `hold`, an optional per-stream setting (`{ "maxSilenceSeconds": 10 }`):
+  besides the periodic checks the checker keeps one subscription of the
+  stream open, on its own connection and with no deadline, and reports
+  what happens to it. This catches what a check of about a second cannot
+  see: a stream that stalls after a few seconds, and a proxy that cuts
+  every stream at a fixed age. A held stream ends by `silence` (no frame
+  for `maxSilenceSeconds`), `ended` (the server closed it with OK) or
+  `error` (any other status), and is opened again after a backoff of 1 s
+  doubling up to 30 s. Only a stream that delivered a frame counts as a
+  reset. Server-streaming methods over native gRPC only. README section
+  "Long-lived subscription (hold)".
+- Metrics `grpc_stream_hold_resets_total{reason}` (all reasons start at
+  0), histogram `grpc_stream_hold_duration_seconds` (how long a held
+  stream lived before its reset), `grpc_stream_hold_last_frame_timestamp_seconds`
+  and `grpc_stream_hold_frames_total`, removed with the stream on a
+  config reload.
+- Alert `GrpcStreamHoldResetting` (warning): the held subscription of a
+  stream was reset 3 times or more in 30 minutes. One reset, such as a
+  deploy of the server, does not fire it. The rules file now has ten
+  threshold alerts and two error budget alerts.
+- Log lines `held stream reset` (warning, with reason, code, age and
+  frames), `held stream delivering` and `held stream got no frame`.
+- `startHold()` in `src/hold.js` holds a stream from other code, the way
+  `checkStream()` checks one.
+
+### Changed
+- A failed server reflection lookup is no longer cached until the next
+  check of the stream drops it; the next caller asks the server again.
+  Checks behave as before.
+- Helm chart 0.7.0 with appVersion 2.5.0.
+
+Streams without `hold` behave exactly as before: their checks, metrics,
+alerts, log lines and webhook are unchanged.
+
 ## [2.4.0] - 2026-12-19
 
 ### Added

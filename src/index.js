@@ -12,6 +12,7 @@ const logger = require('./logger');
 const metrics = require('./metrics');
 const { loadConfig } = require('./config');
 const checker = require('./checker');
+const hold = require('./hold');
 const webhook = require('./webhook');
 
 const CONFIG_PATH = process.env.CONFIG || 'streams.json';
@@ -25,6 +26,16 @@ function onlyFilter() {
 
 const labelsOf = (cfg, s) => ({ stream: s.name, method: s.method, addr: s.addr || cfg.addr, dc: cfg.dc });
 
+// What a check of `s` (and its held subscription) gets from the config.
+const callOpts = (cfg, s) => ({
+  addr: cfg.addr,
+  tls: cfg.tls,
+  timeoutMs: s.timeoutMs || cfg.firstFrameTimeoutMs,
+  minFrames: cfg.minFrames,
+  auth: cfg.auth,
+  includeDirs: cfg.protoIncludeDirs,
+});
+
 /**
  * One check of one stream: record its metrics and log the outcome.
  * `live()` turns false when a config reload has stopped this stream's
@@ -34,14 +45,7 @@ const labelsOf = (cfg, s) => ({ stream: s.name, method: s.method, addr: s.addr |
 async function checkOnce(cfg, s, live = () => true) {
   const labels = labelsOf(cfg, s);
   const started = Date.now();
-  const out = await checker.checkStream(s, {
-    addr: cfg.addr,
-    tls: cfg.tls,
-    timeoutMs: s.timeoutMs || cfg.firstFrameTimeoutMs,
-    minFrames: cfg.minFrames,
-    auth: cfg.auth,
-    includeDirs: cfg.protoIncludeDirs,
-  });
+  const out = await checker.checkStream(s, callOpts(cfg, s));
 
   if (!live()) return out;
   metrics.recordCheck(labels, out);
@@ -67,6 +71,39 @@ async function checkOnce(cfg, s, live = () => true) {
 
   metrics.lastRun.set({ addr: cfg.addr, dc: cfg.dc }, Math.floor(Date.now() / 1000));
   return out;
+}
+
+/**
+ * Hold the subscription of a stream with `hold` open (src/hold.js): its
+ * metrics, and a log line per reset, per first frame after an open, and per
+ * first failed open in a row (later ones at debug level).
+ *
+ * @return {Function} stop()
+ */
+function holdStream(cfg, s) {
+  const labels = labelsOf(cfg, s);
+  const series = metrics.startHoldSeries(labels);
+  let resets = 0;
+  return hold.startHold(s, callOpts(cfg, s), (ev) => {
+    if (ev.type === 'frame') {
+      series.frames += 1;
+      series.lastFrameMs = ev.time;
+    } else if (ev.type === 'delivering') {
+      logger.info({ ...labels, resets }, 'held stream delivering');
+    } else if (ev.type === 'reset') {
+      resets += 1;
+      metrics.recordHoldReset(labels, ev.reason, ev.ageSeconds);
+      logger.warn({
+        ...labels, reason: ev.reason, code: ev.code, ageSeconds: Math.round(ev.ageSeconds * 10) / 10, frames: ev.frames, error: ev.error,
+      }, 'held stream reset');
+    } else if (ev.type === 'retry') {
+      logger[ev.failures === 1 ? 'warn' : 'debug']({
+        ...labels, code: ev.code, error: ev.error, failures: ev.failures, retryInMs: ev.delayMs,
+      }, 'held stream got no frame, opening it again after a backoff');
+    } else if (ev.type === 'unsupported') {
+      logger.error({ ...labels, error: ev.error }, 'stream cannot be held');
+    }
+  });
 }
 
 /**
@@ -118,11 +155,32 @@ function scheduleStreams(streams, defaultSeconds, check) {
  *
  * The ok/failing state of each stream is kept in memory for the webhook: a
  * kept stream keeps its state over a reload, a removed one forgets it.
+ *
+ * A stream with `hold` also keeps one subscription open. On a swap a hold whose
+ * stream and settings are unchanged runs on untouched; any other is stopped and
+ * its series removed, and a new or changed stream's hold starts.
  */
 function runStreams(cfg, only) {
   let current;
   const key = (l) => JSON.stringify([l.stream, l.method, l.addr, l.dc]);
   const states = webhook.stateTracker();
+  const holds = new Map(); // series key -> { sig, labels, stop }
+
+  const syncHolds = (c, streams) => {
+    const wanted = new Map();
+    for (const s of streams) {
+      if (s.hold) wanted.set(key(labelsOf(c, s)), { s, sig: JSON.stringify([s, callOpts(c, s)]) });
+    }
+    for (const [k, h] of holds) {
+      if (wanted.has(k) && wanted.get(k).sig === h.sig) continue;
+      h.stop();
+      holds.delete(k);
+      metrics.removeHoldSeries(h.labels);
+    }
+    for (const [k, { s, sig }] of wanted) {
+      if (!holds.has(k)) holds.set(k, { sig, labels: labelsOf(c, s), stop: holdStream(c, s) });
+    }
+  };
 
   // A state change goes to the webhook, if one is set, without waiting for it:
   // a slow or failing receiver never delays a check or its schedule.
@@ -143,6 +201,7 @@ function runStreams(cfg, only) {
   const schedule = (c) => {
     const streams = c.streams.filter((s) => !only || only.has(s.name));
     current = { cfg: c, streams, stop: scheduleStreams(streams, c.intervalSeconds, check(c)) };
+    syncHolds(c, streams);
   };
   schedule(cfg);
 
@@ -176,7 +235,11 @@ function runStreams(cfg, only) {
   return {
     // resolves to true if the new config was applied
     reload: (configPath) => (queue = queue.then(() => swap(configPath))),
-    stop: () => current.stop(),
+    stop: () => {
+      current.stop();
+      for (const h of holds.values()) h.stop();
+      holds.clear();
+    },
   };
 }
 

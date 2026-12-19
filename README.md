@@ -169,6 +169,7 @@ the variable at the top).
       // "maxGapMs": 3000,                 // gap between frames over this -> result: frame_gap
       "intervalSeconds": 300,              // per-stream override: check this stream every 5 minutes
       // "probesPerRun": 3,                // calls per run at once, each on its own connection (1 to 100)
+      // "hold": { "maxSilenceSeconds": 10 }, // also keep one subscription open, see "Long-lived subscription"
       "addr": "other-host:443",            // per-stream override
       "tls": true,                         // per-stream override
       "expect": {                          // payload validation, per frame
@@ -354,6 +355,78 @@ may never fire. With `probesPerRun` one run makes that many calls of the stream 
   does, once per probe.
 - The probes still see the service from where the checker runs: one network path, one zone, one
   balancer in front. Replicas that this balancer does not route to stay unchecked.
+
+### Long-lived subscription (hold)
+
+A check opens a fresh stream, reads `minFrames` frames and cancels it, usually within a second. Two
+failures of long-lived streams never show up in such a check, whatever its settings:
+
+- **a stall after the check window**: the server sends frames for a few seconds, then the stream
+  stays open and silent. Every fresh stream looks healthy, and every client that stays subscribed
+  stops getting data;
+- **a cut at a fixed age**: a proxy or balancer resets every stream after its route timeout, idle
+  timeout or maximum stream duration (seconds to minutes), while the replicas are healthy. A check
+  that ends in under a second never reaches that age.
+
+With `hold` on a stream the checker also keeps one subscription of that stream open, next to the
+periodic checks, and reports what happens to it:
+
+```json
+"hold": { "maxSilenceSeconds": 10 }
+```
+
+- The held stream opens at startup (and after a config reload, for a new or changed stream) with
+  the target, TLS, auth metadata, request and schema (`proto` or `reflection`) of the check, on its
+  own connection and with no deadline. It is read until it ends; the periodic check of the stream,
+  its metrics, alerts, log line and webhook stay exactly as they are.
+- It ends in one of three ways, a reset with a `reason`: `silence` (no frame for
+  `maxSilenceSeconds` since the last one; the checker cancels the call), `ended` (the server closed
+  the stream with status OK) or `error` (any other status, such as `UNAVAILABLE` from a proxy that
+  reset it). Then it is opened again after a backoff: 1 s, doubling up to 30 s, back to 1 s once a
+  frame arrives.
+- A reset counts only if the held stream delivered at least one frame since it was opened. An
+  attempt that gets no frame (target down, a stream that never sends) is retried with the same
+  backoff and logged, but it is no reset: the periodic check already reports that the stream gives
+  no data, and the hold metrics mean "a working subscription was cut or went silent".
+- Metrics (labels `stream`, `method`, `addr`, `dc`): `grpc_stream_hold_resets_total{reason}`
+  (all three reasons start at 0), the histogram `grpc_stream_hold_duration_seconds` of how long a
+  held stream lived before its reset (buckets 0.5 s, 1 s, 2 s, 5 s, 15 s, 30 s, 1 min, 5 min,
+  15 min, 1 h, 6 h, 1 d: a proxy that cuts streams at one fixed age puts every observation in one
+  bucket), `grpc_stream_hold_last_frame_timestamp_seconds` (absent until the first frame) and
+  `grpc_stream_hold_frames_total` (its rate is the cadence a subscribed client sees). The last two
+  are read from memory at scrape time, so a fast stream costs no metric update per frame.
+
+  ```promql
+  # age of the data a subscribed client has, in seconds
+  time() - grpc_stream_hold_last_frame_timestamp_seconds
+  # resets of the held subscription in the last 15 minutes, by reason
+  sum by (stream, reason) (increase(grpc_stream_hold_resets_total[15m]))
+  ```
+
+- The alert `GrpcStreamHoldResetting` (warning) fires when the held subscription of a stream was
+  reset 3 times or more in 30 minutes; see [Alerting](#alerting). There is no alert on the age of
+  the last frame: after a `silence` reset the stream is opened again and the age drops, so the age
+  alone flaps. Use the expression above on dashboards.
+- Log lines: `held stream reset` (level 40) for every reset, with the stream labels and `reason`,
+  `code` (gRPC status, `OK` for `ended`, `null` for `silence`), `ageSeconds`, `frames` and
+  `error`; `held stream delivering` (level 30) on the first frame after every open, with the
+  number of `resets` so far; `held stream got no frame, opening it again after a backoff` at level
+  40 for the first failed attempt in a row and at debug level for the next ones.
+- Choosing `maxSilenceSeconds`: above the longest normal gap between frames of the stream, with
+  margin, the same reasoning as for the check budget. A stream that is quiet for a minute at night
+  needs more than 60; a value below its normal gaps counts `silence` resets on a healthy stream.
+- Server-streaming methods only. `hold` together with `requests`, `teardown` or
+  `"transport": "grpc-web"`, an unknown key in the block or a `maxSilenceSeconds` that is not a
+  positive number (at most 2147483.647) stops the checker with exit code 2. A method that turns out
+  to be bidirectional, client-streaming or unary when the schema loads is logged once
+  (`stream cannot be held`, level 50) and not held.
+- Limits: one held stream sees one replica and one network path. Its frames are counted, not
+  validated (no `expect`, no `freshness`): the periodic check does that. A restart of the checker,
+  or a deploy of the server that closes the stream, causes a reset by design, which the alert's
+  threshold allows for. `--once` holds nothing; `--only` holds only the streams it names. A config
+  reload leaves the hold of an unchanged stream running; a removed or changed stream's hold is
+  cancelled and its series removed, and no reset is counted for a cancel by the checker itself
+  (reload or shutdown).
 
 ### Reloading the config
 
@@ -575,13 +648,17 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 | `grpc_stream_validation_fail_total{rule}` | counter | payload failures: `missing_field`/`mismatch`/`out_of_range`/`frozen`/`invalid_timestamp` |
 | `grpc_stream_data_age_seconds` | gauge | largest age of the data in the frames of the last check (streams with a `freshness` rule); absent after a check that measured no data age |
 | `grpc_stream_probe_success_ratio` | gauge | share of the probes of the last check that passed, 0 to 1; only for streams with [`probesPerRun`](#several-probes-per-run) above 1 |
+| `grpc_stream_hold_resets_total{reason}` | counter | resets of the [held subscription](#long-lived-subscription-hold) after it delivered frames: `silence`/`ended`/`error`; all three start at 0 |
+| `grpc_stream_hold_duration_seconds` | histogram | how long the held subscription lived before each reset |
+| `grpc_stream_hold_last_frame_timestamp_seconds` | gauge | when the held subscription last got a frame; absent until the first frame |
+| `grpc_stream_hold_frames_total` | counter | frames received on the held subscription |
 | `grpc_stream_last_success_timestamp_seconds` | gauge | when this stream last fully passed |
 | `grpc_stream_last_run_timestamp_seconds` | gauge | when the checker last completed a check of any stream |
 
 ## Alerting
 
 Ready-made Prometheus rules ship in
-[`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): nine threshold
+[`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): ten threshold
 alerts with severities, `for:` windows, and runbook-style descriptions, plus two error budget alerts
 and the recording rules they use, copy-paste compatible with plain Prometheus `rule_files:` and with
 a prometheus-operator `PrometheusRule`.
@@ -590,8 +667,8 @@ The two kinds of alerts answer different questions:
 
 - **Threshold alerts** (`GrpcStreamDown`, `GrpcStreamFirstFrameSlow`, `GrpcStreamStuttering`,
   `GrpcStreamPayloadInvalid`, `GrpcStreamDataStale`, `GrpcStreamErrors`,
-  `GrpcStreamNoRecentSuccess`, `GrpcStreamsCheckerDead`, `GrpcStreamSeriesAbsent`): a stream or the
-  checker is broken now.
+  `GrpcStreamHoldResetting`, `GrpcStreamNoRecentSuccess`, `GrpcStreamsCheckerDead`,
+  `GrpcStreamSeriesAbsent`): a stream or the checker is broken now.
 - **Error budget alerts** (`GrpcStreamErrorBudgetBurnFast`, `GrpcStreamErrorBudgetBurnSlow`): failed
   checks are spending the error budget of an SLO, even when no single failure lasts long enough for
   a threshold alert, for example a stream that passes one check and fails the next.
@@ -604,6 +681,16 @@ a gap on that stream; `GrpcStreamFirstFrameSlow` and `GrpcStreamStuttering` keep
 threshold for all streams. A stream with [`probesPerRun`](#several-probes-per-run) fails a check when
 any probe fails; if `GrpcStreamDown` fires while `grpc_stream_probe_success_ratio` of that stream is
 between 0 and 1, some replicas behind the balancer answer and some do not.
+
+`GrpcStreamHoldResetting` (warning) watches streams with [`hold`](#long-lived-subscription-hold):
+`sum by (stream, method, addr, dc) (increase(grpc_stream_hold_resets_total[30m])) >= 3`. One reset,
+for example a deploy of the server, does not fire it. A held stream that stalls every 14 seconds or
+is cut every 2 or 15 seconds fires it at the first rule evaluation after its third reset, within
+about a minute or two with a 15 to 30 second scrape; one cut every 5 minutes fires it at the third
+cut, about 15 minutes after the first, and keeps it firing while the cuts go on. Once the resets
+stop, it resolves when 30 minutes hold fewer than 3. Two or three resets in 30 minutes from
+separate deploys or restarts can fire it too; raise the threshold if your deploys come that often.
+The description points to the counter by `reason` and the duration histogram.
 
 ### Error budget alerts
 
@@ -724,7 +811,7 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
 
 Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
 and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.6.0 -f my-values.yaml`.
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.7.0 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.

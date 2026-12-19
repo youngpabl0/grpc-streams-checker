@@ -86,6 +86,81 @@ const probeSuccessRatio = new client.Gauge({
   registers: [register],
 });
 
+// ---- held subscription (streams with `hold`) ---------------------------------
+
+const HOLD_RESET_REASONS = ['silence', 'ended', 'error'];
+
+// Frame count and last frame time of every running hold, by series key. A frame
+// only updates these numbers; the two families below read them at scrape time.
+const holds = new Map();
+const seriesKey = (labels) => JSON.stringify([labels.stream, labels.method, labels.addr, labels.dc]);
+
+const holdResetsTotal = new client.Counter({
+  name: 'grpc_stream_hold_resets_total',
+  help: 'Held subscriptions that delivered frames and then ended, by reason (silence|ended|error).',
+  labelNames: ['stream', 'method', 'addr', 'dc', 'reason'],
+  registers: [register],
+});
+
+const holdDurationSeconds = new client.Histogram({
+  name: 'grpc_stream_hold_duration_seconds',
+  help: 'How long a held subscription lived, from open to its reset.',
+  labelNames: ['stream', 'method', 'addr', 'dc'],
+  buckets: [0.5, 1, 2, 5, 15, 30, 60, 300, 900, 3600, 21600, 86400],
+  registers: [register],
+});
+
+const holdLastFrame = new client.Gauge({
+  name: 'grpc_stream_hold_last_frame_timestamp_seconds',
+  help: 'Unix timestamp of the last frame on the held subscription.',
+  labelNames: ['stream', 'method', 'addr', 'dc'],
+  registers: [register],
+  collect() {
+    for (const h of holds.values()) if (h.lastFrameMs !== null) this.set(h.labels, h.lastFrameMs / 1000);
+  },
+});
+
+const holdFramesTotal = new client.Counter({
+  name: 'grpc_stream_hold_frames_total',
+  help: 'Frames received on the held subscription.',
+  labelNames: ['stream', 'method', 'addr', 'dc'],
+  registers: [register],
+  collect() {
+    for (const h of holds.values()) {
+      if (h.frames > h.exported) this.inc(h.labels, h.frames - h.exported);
+      h.exported = h.frames;
+    }
+  },
+});
+
+/**
+ * Start the series of a held subscription: the reset counters of every reason
+ * and the frame counter at 0, so increase() sees the first reset.
+ *
+ * @param {object} labels { stream, method, addr, dc }
+ * @return {object} { frames, lastFrameMs }: set these on every frame
+ */
+function startHoldSeries(labels) {
+  for (const reason of HOLD_RESET_REASONS) holdResetsTotal.inc({ ...labels, reason }, 0);
+  holdFramesTotal.inc(labels, 0);
+  const h = { labels, frames: 0, exported: 0, lastFrameMs: null };
+  holds.set(seriesKey(labels), h);
+  return h;
+}
+
+/** Count one reset of a held subscription that lived `ageSeconds`. */
+function recordHoldReset(labels, reason, ageSeconds) {
+  holdResetsTotal.inc({ ...labels, reason });
+  holdDurationSeconds.observe(labels, ageSeconds);
+}
+
+/** Remove every hold series of one stream (hold stopped by a reload). */
+function removeHoldSeries(labels) {
+  holds.delete(seriesKey(labels));
+  for (const family of [holdDurationSeconds, holdLastFrame, holdFramesTotal]) family.remove(labels);
+  for (const reason of HOLD_RESET_REASONS) holdResetsTotal.remove({ ...labels, reason });
+}
+
 // ---- bookkeeping --------------------------------------------------------------
 
 const lastSuccess = new client.Gauge({
@@ -146,6 +221,7 @@ const STREAM_FAMILIES_EXTRA_LABEL = [checkTotal, errorTotal, validationFailTotal
  * @param {object} labels { stream, method, addr, dc }
  */
 async function removeStream(labels) {
+  removeHoldSeries(labels);
   for (const family of STREAM_FAMILIES) family.remove(labels);
   for (const family of STREAM_FAMILIES_EXTRA_LABEL) {
     for (const { labels: series } of (await family.get()).values) {
@@ -170,4 +246,11 @@ module.exports = {
   probeSuccessRatio,
   lastSuccess,
   lastRun,
+  startHoldSeries,
+  recordHoldReset,
+  removeHoldSeries,
+  holdResetsTotal,
+  holdDurationSeconds,
+  holdLastFrame,
+  holdFramesTotal,
 };

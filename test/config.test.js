@@ -205,6 +205,26 @@ test('probesPerRun: an integer from 1 to 100, absent by default', () => {
   for (const [value, re] of bad) assert.throws(() => load({ probesPerRun: value }), re);
 });
 
+test('hold: an object with a positive maxSilenceSeconds, server-streaming over native gRPC only', () => {
+  const load = (extra) => loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, ...extra }] }), {});
+  assert.equal(load({}).streams[0].hold, undefined);
+  assert.deepEqual(load({ hold: { maxSilenceSeconds: 10 } }).streams[0].hold, { maxSilenceSeconds: 10 });
+  assert.equal(load({ hold: { maxSilenceSeconds: 0.5 }, probesPerRun: 3 }).streams[0].hold.maxSilenceSeconds, 0.5);
+  const bad = [
+    [{ hold: { maxSilenceSeconds: 0 } }, /stream "s1": hold.maxSilenceSeconds must be a positive number, got 0/],
+    [{ hold: { maxSilenceSeconds: '10' } }, /hold.maxSilenceSeconds must be a positive number, got "10"/],
+    [{ hold: {} }, /hold.maxSilenceSeconds must be a positive number, got undefined/],
+    [{ hold: { maxSilenceSeconds: 2147484 } }, /hold.maxSilenceSeconds must be at most 2147483.647, got 2147484/],
+    [{ hold: true }, /"hold" must be an object like \{ "maxSilenceSeconds": 10 \}/],
+    [{ hold: [] }, /"hold" must be an object/],
+    [{ hold: { maxSilenceSeconds: 10, reopenSeconds: 60 } }, /"hold" must be an object/],
+    [{ hold: { maxSilenceSeconds: 10 }, requests: [{}] }, /"hold" needs a server-streaming method and cannot be used with "requests"/],
+    [{ hold: { maxSilenceSeconds: 10 }, method: 'WatchPrices', teardown: [{}] }, /cannot be used with "teardown"/],
+    [{ hold: { maxSilenceSeconds: 10 }, transport: 'grpc-web' }, /"hold" needs native gRPC and cannot be used with "transport": "grpc-web"/],
+  ];
+  for (const [extra, re] of bad) assert.throws(() => load(extra), re);
+});
+
 test('transport: grpc and grpc-web load, anything else is named', () => {
   for (const transport of ['grpc', 'grpc-web']) {
     const cfg = loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, transport }] }), {});

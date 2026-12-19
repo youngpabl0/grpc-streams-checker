@@ -16,6 +16,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { setImmediate, setTimeout: sleep } = require('node:timers/promises');
 const checker = require('../src/checker');
+const hold = require('../src/hold');
 const metrics = require('../src/metrics');
 const { loadConfig } = require('../src/config');
 const { runStreams, watchConfig } = require('../src/index');
@@ -185,3 +186,83 @@ test('file watch: a Kubernetes ConfigMap symlink swap triggers one reload', (t) 
     },
   };
 }));
+
+test('holds: kept over a reload when unchanged, else stopped with their series removed; stop() ends them all', async (t) => {
+  mock.timers.enable({ apis: ['setInterval'] });
+  const dc = 'reload-hold';
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-reload-')), 'streams.json');
+  const write = (streams) => fs.writeFileSync(file, JSON.stringify({ addr: 'x:1', dc, streams }));
+  const held = (name, maxSilenceSeconds = 10) => ({ ...stream(name), hold: { maxSilenceSeconds } });
+  mock.method(checker, 'checkStream', async () => result);
+  const started = [];
+  const stopped = [];
+  const emit = {};
+  mock.method(hold, 'startHold', (s, opts, onEvent) => {
+    started.push(s.name);
+    emit[s.name] = onEvent;
+    return () => stopped.push(s.name);
+  });
+  write([held('a'), held('b'), held('c'), stream('plain')]);
+  const runner = runStreams(loadConfig(file), null);
+  t.after(() => { runner.stop(); mock.restoreAll(); mock.timers.reset(); });
+  assert.deepEqual(started, ['a', 'b', 'c']);
+
+  const value = async (name, stream, extra = '') => {
+    const line = (await exported(dc)).find((l) => l.startsWith(`${name}{`) && l.includes(`stream="${stream}"`) && l.includes(extra));
+    return line === undefined ? undefined : Number(line.split(' ').at(-1));
+  };
+  for (const reason of ['silence', 'ended', 'error']) {
+    assert.equal(await value('grpc_stream_hold_resets_total', 'a', `reason="${reason}"`), 0, reason);
+  }
+  assert.equal(await value('grpc_stream_hold_frames_total', 'a'), 0);
+  assert.equal(await value('grpc_stream_hold_last_frame_timestamp_seconds', 'a'), undefined, 'absent until the first frame');
+
+  emit.a({ type: 'delivering' });
+  emit.a({ type: 'frame', time: 1700000000500 });
+  emit.a({ type: 'frame', time: 1700000001000 });
+  emit.a({ type: 'reset', reason: 'error', code: 'UNAVAILABLE', error: 'reset', ageSeconds: 2.5, frames: 2 });
+  emit.a({ type: 'retry', failures: 1, code: 'UNAVAILABLE', error: 'down', delayMs: 1000 });
+  emit.b({ type: 'reset', reason: 'silence', code: null, error: 'quiet', ageSeconds: 14, frames: 3 });
+  assert.equal(await value('grpc_stream_hold_resets_total', 'a', 'reason="error"'), 1);
+  assert.equal(await value('grpc_stream_hold_resets_total', 'a', 'reason="silence"'), 0);
+  assert.equal(await value('grpc_stream_hold_frames_total', 'a'), 2);
+  assert.equal(await value('grpc_stream_hold_frames_total', 'a'), 2, 'collecting twice adds nothing');
+  assert.equal(await value('grpc_stream_hold_last_frame_timestamp_seconds', 'a'), 1700000001);
+  assert.equal(await value('grpc_stream_hold_duration_seconds_bucket', 'a', 'le="2"'), 0);
+  assert.equal(await value('grpc_stream_hold_duration_seconds_bucket', 'a', 'le="5"'), 1);
+  assert.equal(await value('grpc_stream_hold_resets_total', 'plain'), undefined, 'no hold, no hold series');
+
+  // a unchanged, b changed, c removed, d added
+  write([held('a'), held('b', 20), stream('plain'), held('d')]);
+  assert.equal(await runner.reload(file), true);
+  assert.deepEqual(started, ['a', 'b', 'c', 'b', 'd']);
+  assert.deepEqual(stopped, ['b', 'c']);
+  assert.equal(await value('grpc_stream_hold_resets_total', 'a', 'reason="error"'), 1, 'a kept its hold and its series');
+  assert.equal(await value('grpc_stream_hold_resets_total', 'b', 'reason="silence"'), 0, 'b started again from 0');
+  assert.equal(await value('grpc_stream_hold_duration_seconds_count', 'b'), undefined);
+  assert.equal((await exported(dc)).some((l) => l.startsWith('grpc_stream_hold') && l.includes('stream="c"')), false);
+  assert.equal(await value('grpc_stream_hold_frames_total', 'd'), 0);
+
+  // a removed stream without a hold change: the whole stream goes, its hold too
+  write([held('b', 20), stream('plain'), held('d')]);
+  assert.equal(await runner.reload(file), true);
+  assert.deepEqual(stopped, ['b', 'c', 'a']);
+  assert.equal((await exported(dc)).some((l) => l.includes('stream="a"')), false);
+
+  runner.stop();
+  assert.deepEqual(stopped.sort(), ['a', 'b', 'b', 'c', 'd']);
+  assert.equal(started.length, 5, 'stop() starts nothing');
+});
+
+test('holds: --only narrows the holds like the checks', (t) => {
+  mock.timers.enable({ apis: ['setInterval'] });
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-reload-')), 'streams.json');
+  const held = (name) => ({ ...stream(name), hold: { maxSilenceSeconds: 10 } });
+  fs.writeFileSync(file, JSON.stringify({ addr: 'x:1', dc: 'reload-hold-only', streams: [held('a'), held('b')] }));
+  mock.method(checker, 'checkStream', async () => result);
+  const started = [];
+  mock.method(hold, 'startHold', (s) => { started.push(s.name); return () => {}; });
+  const runner = runStreams(loadConfig(file), new Set(['b']));
+  t.after(() => { runner.stop(); mock.restoreAll(); mock.timers.reset(); });
+  assert.deepEqual(started, ['b']);
+});

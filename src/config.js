@@ -195,6 +195,20 @@ function loadConfig(configPath, env = process.env) {
         }
       }
     }
+    // hold: one long-lived subscription next to the checks, server-streaming methods only.
+    if (s.hold !== undefined) {
+      const h = s.hold;
+      if (!isObject(h) || Object.keys(h).some((k) => k !== 'maxSilenceSeconds')) {
+        problems.push(`${tag}: "hold" must be an object like { "maxSilenceSeconds": 10 }`);
+      } else {
+        const problem = numberProblem(h.maxSilenceSeconds, false, MAX_TIMER_MS / 1000);
+        if (problem) problems.push(`${tag}: hold.maxSilenceSeconds ${problem}, got ${JSON.stringify(h.maxSilenceSeconds)}`);
+      }
+      for (const key of ['requests', 'teardown']) {
+        if (s[key] !== undefined) problems.push(`${tag}: "hold" needs a server-streaming method and cannot be used with "${key}"`);
+      }
+      if (s.transport === 'grpc-web') problems.push(`${tag}: "hold" needs native gRPC and cannot be used with "transport": "grpc-web"`);
+    }
     if (!s.reflection && !s.proto) {
       problems.push(`${tag}: missing required field "proto" (or set "reflection": true to load the schema from the server)`);
     }

@@ -443,3 +443,136 @@ tests:
       - expr: stream:grpc_stream_check_failures:ratio_rate30m{stream="paused"}
         eval_time: 120m
         exp_samples: []
+
+  # Held subscription resets, scraped every 15s. "deploy" is reset once.
+  # "stall" is reset every 15 seconds (a stall every 14s plus the reopen)
+  # from 1m15s until 16m, then holds: the alert fires at the first
+  # evaluation after its third reset and resolves once 30 minutes hold
+  # fewer than 3 resets. "slowcut" is cut every 5 minutes from 5m on: it
+  # fires at its third reset and stays firing while the cuts go on.
+  - interval: 15s
+    input_series:
+      - series: 'grpc_stream_hold_resets_total{stream="deploy", method="PriceStream", addr="x:1", dc="dev", reason="error"}'
+        values: '0x20 1x400'
+      - series: 'grpc_stream_hold_resets_total{stream="deploy", method="PriceStream", addr="x:1", dc="dev", reason="silence"}'
+        values: '0x420'
+      - series: 'grpc_stream_hold_resets_total{stream="stall", method="PriceStream", addr="x:1", dc="dev", reason="silence"}'
+        values: '0x4 1+1x59 60x356'
+      - series: 'grpc_stream_hold_resets_total{stream="stall", method="PriceStream", addr="x:1", dc="dev", reason="error"}'
+        values: '0x420'
+      - series: 'grpc_stream_hold_resets_total{stream="slowcut", method="PriceStream", addr="x:1", dc="dev", reason="error"}'
+        values: '0x19 1x19 2x19 3x19 4x19 5x19 6x19 7x300'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GrpcStreamHoldResetting
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: GrpcStreamHoldResetting
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamHoldResetting
+              severity: warning
+              stream: stall
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream stall: held subscription reset 4 times in 30m'
+              description: >-
+                The subscription the checker keeps open on stall (x:1, dev)
+                delivered frames and then went silent or was ended, again and
+                again over the last 30 minutes. Clients that stay subscribed
+                lose their data even when fresh streams pass every check. See
+                grpc_stream_hold_resets_total{stream="stall"} by reason
+                (silence: the stream stalls; error: a proxy or the server
+                resets it; ended: the server closes it) and
+                grpc_stream_hold_duration_seconds: streams cut at one fixed
+                age, such as a proxy timeout, all land in one bucket.
+      - eval_time: 14m
+        alertname: GrpcStreamHoldResetting
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamHoldResetting
+              severity: warning
+              stream: stall
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream stall: held subscription reset 52 times in 30m'
+              description: >-
+                The subscription the checker keeps open on stall (x:1, dev)
+                delivered frames and then went silent or was ended, again and
+                again over the last 30 minutes. Clients that stay subscribed
+                lose their data even when fresh streams pass every check. See
+                grpc_stream_hold_resets_total{stream="stall"} by reason
+                (silence: the stream stalls; error: a proxy or the server
+                resets it; ended: the server closes it) and
+                grpc_stream_hold_duration_seconds: streams cut at one fixed
+                age, such as a proxy timeout, all land in one bucket.
+      - eval_time: 15m
+        alertname: GrpcStreamHoldResetting
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamHoldResetting
+              severity: warning
+              stream: slowcut
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream slowcut: held subscription reset 3 times in 30m'
+              description: >-
+                The subscription the checker keeps open on slowcut (x:1, dev)
+                delivered frames and then went silent or was ended, again and
+                again over the last 30 minutes. Clients that stay subscribed
+                lose their data even when fresh streams pass every check. See
+                grpc_stream_hold_resets_total{stream="slowcut"} by reason
+                (silence: the stream stalls; error: a proxy or the server
+                resets it; ended: the server closes it) and
+                grpc_stream_hold_duration_seconds: streams cut at one fixed
+                age, such as a proxy timeout, all land in one bucket.
+          - exp_labels:
+              alertname: GrpcStreamHoldResetting
+              severity: warning
+              stream: stall
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream stall: held subscription reset 56 times in 30m'
+              description: >-
+                The subscription the checker keeps open on stall (x:1, dev)
+                delivered frames and then went silent or was ended, again and
+                again over the last 30 minutes. Clients that stay subscribed
+                lose their data even when fresh streams pass every check. See
+                grpc_stream_hold_resets_total{stream="stall"} by reason
+                (silence: the stream stalls; error: a proxy or the server
+                resets it; ended: the server closes it) and
+                grpc_stream_hold_duration_seconds: streams cut at one fixed
+                age, such as a proxy timeout, all land in one bucket.
+      - eval_time: 50m
+        alertname: GrpcStreamHoldResetting
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamHoldResetting
+              severity: warning
+              stream: slowcut
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream slowcut: held subscription reset 3 times in 30m'
+              description: >-
+                The subscription the checker keeps open on slowcut (x:1, dev)
+                delivered frames and then went silent or was ended, again and
+                again over the last 30 minutes. Clients that stay subscribed
+                lose their data even when fresh streams pass every check. See
+                grpc_stream_hold_resets_total{stream="slowcut"} by reason
+                (silence: the stream stalls; error: a proxy or the server
+                resets it; ended: the server closes it) and
+                grpc_stream_hold_duration_seconds: streams cut at one fixed
+                age, such as a proxy timeout, all land in one bucket.
+      - eval_time: 104m
+        alertname: GrpcStreamHoldResetting
+        exp_alerts: []

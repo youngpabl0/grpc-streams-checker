@@ -51,6 +51,8 @@ function loadFromReflection(streamDef, target, useTls, creds, opts) {
       timeoutMs: opts.timeoutMs,
     });
     reflectionCache.set(key, pending);
+    // A failed lookup is not kept: the next caller (a check or a held stream) asks again.
+    pending.catch(() => { if (reflectionCache.get(key) === pending) reflectionCache.delete(key); });
   }
   return pending;
 }
@@ -61,6 +63,20 @@ function clearCaches() {
   reflectionCache.clear();
 }
 
+/** Target, TLS and credentials of a stream, the stream's settings over the config's. */
+function streamContext(streamDef, opts) {
+  const target = streamDef.addr || opts.addr;
+  const useTls = streamDef.tls !== undefined ? streamDef.tls : opts.tls;
+  const creds = useTls ? grpc.credentials.createSsl() : grpc.credentials.createInsecure();
+  return { target, useTls, creds, opts };
+}
+
+/** The method descriptor of `name` (as in the config or as in the proto), or undefined. */
+function findMethod(ServiceCtor, name) {
+  return ServiceCtor.service[name] || Object.values(ServiceCtor.service).find((m) => m.originalName === name);
+}
+
+/** The client constructor of the stream's service, from its proto or through server reflection. */
 async function loadService(streamDef, ctx) {
   const packageDef = streamDef.reflection
     ? await loadFromReflection(streamDef, ctx.target, ctx.useTls, ctx.creds, ctx.opts)
@@ -119,14 +135,12 @@ async function loadService(streamDef, ctx) {
  * }>}
  */
 function checkStream(streamDef, opts) {
-  const target = streamDef.addr || opts.addr;
-  const useTls = streamDef.tls !== undefined ? streamDef.tls : opts.tls;
-  const creds = useTls ? grpc.credentials.createSsl() : grpc.credentials.createInsecure();
   const probes = streamDef.probesPerRun || 1;
   // Several probes each take their own connection: grpc-js otherwise shares one
   // connection between clients of the same target through its global subchannel
   // pool, and a balancer that picks a backend per connection would see one client.
-  const ctx = { target, useTls, creds, opts, ownConnection: probes > 1 };
+  const ctx = { ...streamContext(streamDef, opts), ownConnection: probes > 1 };
+  const { target, useTls } = ctx;
 
   return loadService(streamDef, ctx).then(
     (ServiceCtor) => Promise.all(Array.from({ length: probes }, () => runStream(ServiceCtor, streamDef, ctx))),
@@ -173,8 +187,7 @@ function mergeProbes(outs) {
 function runStream(ServiceCtor, streamDef, ctx) {
   const { target, useTls, creds, opts } = ctx;
   return new Promise((resolvePromise) => {
-    const method = ServiceCtor.service[streamDef.method]
-      || Object.values(ServiceCtor.service).find((m) => m.originalName === streamDef.method) || {};
+    const method = findMethod(ServiceCtor, streamDef.method) || {};
     const clientStream = Boolean(method.requestStream);
     const bidi = clientStream && Boolean(method.responseStream);
     const requests = clientStream ? streamDef.requests || [streamDef.request || {}] : [];
@@ -343,4 +356,6 @@ function runStream(ServiceCtor, streamDef, ctx) {
   });
 }
 
-module.exports = { checkStream, clearCaches, mergeProbes };
+module.exports = {
+  checkStream, clearCaches, mergeProbes, streamContext, loadService, findMethod,
+};

@@ -13,6 +13,8 @@
 # failure falls between two rule evaluations (see the rules unit tests).
 # Streams checked less often than every few minutes (a per-stream
 # intervalSeconds) see the README, section Alerting.
+# GrpcStreamHoldResetting watches the long-lived subscription of streams
+# with "hold" in the config; without such streams it never fires.
 #
 # The threshold alerts say that a stream is broken now. The error budget
 # alerts at the end of the group say that failed checks are spending the
@@ -130,6 +132,33 @@ groups:
             ({{ $labels.dc }}) over the last 10 minutes. UNAVAILABLE usually means
             LB/proxy/backend restarts; UNAUTHENTICATED means the checker's
             credentials expired; DEADLINE_EXCEEDED means the call never completed.
+
+      # ------------------------------------------------------------------
+      # Long-lived subscribers lose their data: the subscription the checker
+      # holds open (streams with "hold") delivered frames and then went
+      # silent or was cut, 3 times or more in 30 minutes, while fresh streams
+      # may pass every check. One reset (a deploy of the server, a restart)
+      # stays below the threshold; 30 minutes catch a cut every 5 minutes.
+      # ------------------------------------------------------------------
+      - alert: GrpcStreamHoldResetting
+        expr: >-
+          sum by (stream, method, addr, dc)
+          (increase(grpc_stream_hold_resets_total[30m])) >= 3
+        labels:
+          severity: warning
+        annotations:
+          summary: 'gRPC stream {{ $labels.stream }}: held subscription reset {{ printf "%.0f" $value }} times in 30m'
+          description: >-
+            The subscription the checker keeps open on {{ $labels.stream }}
+            ({{ $labels.addr }}, {{ $labels.dc }}) delivered frames and then
+            went silent or was ended, again and again over the last 30
+            minutes. Clients that stay subscribed lose their data even when
+            fresh streams pass every check. See
+            grpc_stream_hold_resets_total{stream="{{ $labels.stream }}"} by
+            reason (silence: the stream stalls; error: a proxy or the server
+            resets it; ended: the server closes it) and
+            grpc_stream_hold_duration_seconds: streams cut at one fixed age,
+            such as a proxy timeout, all land in one bucket.
 
       # ------------------------------------------------------------------
       # Nothing green for too long, even if individual checks flap.
