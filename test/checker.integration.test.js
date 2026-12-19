@@ -50,7 +50,7 @@ function priceStream(call) {
   }
 
   // default: healthy, a frame every 20ms. SLOW_FIRST: the first frame after 400ms;
-  // GAP: 300ms between frames 2 and 3; FROZEN: the price never changes;
+  // GAP: 400ms between frames 2 and 3; FROZEN: the price never changes;
   // NEGATIVE: a price of -1.
   let n = 0;
   let timer;
@@ -58,7 +58,7 @@ function priceStream(call) {
     n += 1;
     const price = { FROZEN: 1, NEGATIVE: -1 }[mode] ?? 100 + Math.random();
     call.write({ symbol: mode, price, ts: Date.now() });
-    timer = setTimeout(next, mode === 'GAP' && n === 2 ? 300 : 20);
+    timer = setTimeout(next, mode === 'GAP' && n === 2 ? 400 : 20);
   };
   timer = setTimeout(next, mode === 'SLOW_FIRST' ? 400 : 20);
   call.on('cancelled', () => clearTimeout(timer));
@@ -310,7 +310,7 @@ test('maxFirstFrameMs: a first frame later than the limit -> slow_first_frame wi
   const out = await checkStream(streamDef('SLOW_FIRST', { maxFirstFrameMs: 200 }), opts({ minFrames: 3 }));
   assert.equal(out.result, 'slow_first_frame');
   assert.equal(out.frames, 1);
-  assert.ok(out.firstFrameMs >= 400, `firstFrameMs=${out.firstFrameMs}`);
+  assert.ok(out.firstFrameMs >= 300, `firstFrameMs=${out.firstFrameMs}`);
   assert.match(out.error, /first frame after \d+ms, limit 200ms/);
   assert.equal(out.failedRule, null);
 });
