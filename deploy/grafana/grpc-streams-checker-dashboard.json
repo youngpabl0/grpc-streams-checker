@@ -856,7 +856,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "gRPC error codes",
-      "description": "Failed checks by gRPC status code, per minute.",
+      "description": "Failed checks by gRPC status code, per minute. A code with no failures in the time range has no legend row.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -873,7 +873,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (stream, code) (increase(grpc_stream_error_total{stream=~\"$stream\"}[$__interval]))",
+          "expr": "sum by (stream, code) (increase(grpc_stream_error_total{stream=~\"$stream\"}[$__interval])) > 0",
           "legendFormat": "{{stream}} {{code}}",
           "refId": "A",
           "range": true
@@ -1559,7 +1559,7 @@
       "id": 21,
       "type": "timeseries",
       "title": "Invalid held frames by rule",
-      "description": "Frames on the held subscription that failed the stream's expect rules (streams with \"hold\" and \"expect\"), by stream and rule, per minute. The held stream is not reset for them.",
+      "description": "Frames on the held subscription that failed the stream's expect rules (streams with \"hold\" and \"expect\"), by stream and rule, per minute. The held stream is not reset for them. A rule with no invalid frames in the time range has no legend row.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1576,7 +1576,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (stream, rule) (increase(grpc_stream_hold_invalid_frames_total{stream=~\"$stream\"}[$__interval]))",
+          "expr": "sum by (stream, rule) (increase(grpc_stream_hold_invalid_frames_total{stream=~\"$stream\"}[$__interval])) > 0",
           "legendFormat": "{{stream}} {{rule}}",
           "refId": "A",
           "range": true

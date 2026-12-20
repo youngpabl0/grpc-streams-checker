@@ -5,6 +5,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.7.1] - 2026-12-20
+
+### Fixed
+- Dashboard: the panels "gRPC error codes" and "Invalid held frames by
+  rule" leave out zero rows, like "Checks by result", "Validation failures
+  by rule" and "Held stream resets by reason". The invalid held frame
+  counters start at 0 since 2.6.0, so a held stream with `expect` showed a
+  legend row that stayed at 0. A test keeps every per-minute panel that
+  way.
+- New README screenshot from the demo stack.
+
+### Changed
+- Helm chart 0.9.1 with appVersion 2.7.1.
+
+The checker itself is unchanged; only the dashboard file and the
+screenshot differ from 2.7.0.
+
 ## [2.7.0] - 2026-12-20
 
 ### Added
