@@ -234,10 +234,10 @@ tests:
   # removed: GrpcStreamDown covers it, the stutter alert must not fire.
   - interval: 1m
     input_series:
-      - series: 'grpc_stream_max_inter_frame_ms{stream="stuck", method="PriceStream", addr="x:1", dc="dev"}'
-        values: '8000x15'
-      - series: 'grpc_stream_max_inter_frame_ms{stream="down", method="PriceStream", addr="x:1", dc="dev"}'
-        values: '8000x3 _x12'
+      - series: 'grpc_stream_max_inter_frame_gap_seconds{stream="stuck", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '8x15'
+      - series: 'grpc_stream_max_inter_frame_gap_seconds{stream="down", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '8x3 _x12'
     alert_rule_test:
       - eval_time: 10m
         alertname: GrpcStreamStuttering
@@ -250,7 +250,7 @@ tests:
               addr: x:1
               dc: dev
             exp_annotations:
-              summary: 'gRPC stream stuck is stuttering (max gap 8000ms)'
+              summary: 'gRPC stream stuck is stuttering (max gap 8s)'
               description: >-
                 The largest gap between consecutive frames within a check on
                 stuck (dev) exceeds 5s. The producer is alive but not keeping
@@ -634,3 +634,57 @@ tests:
       - eval_time: 26m
         alertname: GrpcStreamHoldInvalidFrames
         exp_alerts: []
+
+  # After a restart the checker starts the check counter of every result and
+  # the validation counter of every rule a stream's config can produce at 0.
+  # "zeroed" (2.7.0) is scraped at 0 before its first stale check and its
+  # first invalid check; "unzeroed" (before 2.7.0) gets its series only with
+  # the first event, so increase() sees no change and nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_check_total{stream="zeroed", method="PriceStream", addr="x:1", dc="dev", result="stale"}'
+        values: '0x5 1+1x10'
+      - series: 'grpc_stream_check_total{stream="unzeroed", method="PriceStream", addr="x:1", dc="dev", result="stale"}'
+        values: '_x5 1+0x10'
+      - series: 'grpc_stream_validation_fail_total{stream="zeroed", method="PriceStream", addr="x:1", dc="dev", rule="mismatch"}'
+        values: '0x5 1+0x10'
+      - series: 'grpc_stream_validation_fail_total{stream="unzeroed", method="PriceStream", addr="x:1", dc="dev", rule="mismatch"}'
+        values: '_x5 1+0x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: GrpcStreamDataStale
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamDataStale
+              severity: critical
+              stream: zeroed
+              method: PriceStream
+              addr: x:1
+              dc: dev
+              result: stale
+            exp_annotations:
+              summary: 'gRPC stream zeroed is serving stale data'
+              description: >-
+                Checks of zeroed on x:1 (dev) keep finding frames older than
+                the stream's freshness limit. The stream is open and the
+                payloads are valid, but the data is not moving: usually a
+                stuck cache or a frozen upstream feed. See
+                grpc_stream_data_age_seconds{stream="zeroed"} for how old the
+                data is.
+      - eval_time: 7m
+        alertname: GrpcStreamPayloadInvalid
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamPayloadInvalid
+              severity: critical
+              stream: zeroed
+              method: PriceStream
+              addr: x:1
+              dc: dev
+              rule: mismatch
+            exp_annotations:
+              summary: 'gRPC stream zeroed is emitting invalid payloads (mismatch)'
+              description: >-
+                Frames on zeroed (dev) failed payload validation (mismatch) in
+                the last 10 minutes. The stream is up but the data is wrong;
+                correlate with recent deploys.

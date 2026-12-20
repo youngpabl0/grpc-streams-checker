@@ -158,7 +158,8 @@ function scheduleStreams(streams, defaultSeconds, check) {
  * validation as at startup; an invalid one is logged and the running config
  * stays. On a swap the old schedule stops, cached protos and reflection
  * descriptors are dropped, and every series of a stream that is gone or whose
- * labels changed is removed. Reloads run one after another.
+ * labels changed is removed. Reloads run one after another. Every stream
+ * of a schedule starts its counters at 0 (metrics.startStreamSeries).
  *
  * The ok/failing state of each stream is kept in memory for the webhook: a
  * kept stream keeps its state over a reload, a removed one forgets it.
@@ -207,6 +208,7 @@ function runStreams(cfg, only) {
 
   const schedule = (c) => {
     const streams = c.streams.filter((s) => !only || only.has(s.name));
+    for (const s of streams) metrics.startStreamSeries(labelsOf(c, s), s);
     current = { cfg: c, streams, stop: scheduleStreams(streams, c.intervalSeconds, check(c)) };
     syncHolds(c, streams);
   };

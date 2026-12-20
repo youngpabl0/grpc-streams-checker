@@ -4,8 +4,8 @@ apiVersion: v2
 name: grpc-streams-checker
 description: Synthetic monitoring for gRPC streams, with Prometheus metrics and ready-made alert rules.
 type: application
-version: 0.8.1
-appVersion: "2.6.1"
+version: 0.9.0
+appVersion: "2.7.0"
 home: https://github.com/youngpabl0/grpc-streams-checker
 sources:
   - https://github.com/youngpabl0/grpc-streams-checker
@@ -27,17 +27,23 @@ annotations:
     - name: Source
       url: https://github.com/youngpabl0/grpc-streams-checker
     - name: Configuration
-      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.6.1/README.md#configuration
+      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.7.0/README.md#configuration
   artifacthub.io/changes: |
     - kind: added
-      description: A landing page on / with links to /metrics and /healthz
+      description: Gauge grpc_stream_max_inter_frame_gap_seconds, the largest gap between frames of the last check in seconds
+    - kind: added
+      description: Gauge grpc_streams_checker_build_info with the version of the running checker
     - kind: changed
-      description: Help texts of the metrics name their units; grpc_stream_validation_fail_total is described as counting checks, which it always did
+      description: The check, validation and frame counters of a stream start at 0, so increase() alerts see the first stale or invalid check after a restart
     - kind: changed
-      description: Runs application version 2.6.1
+      description: Alert GrpcStreamStuttering and the dashboard gap panel use grpc_stream_max_inter_frame_gap_seconds (same 5 s threshold)
+    - kind: deprecated
+      description: Gauge grpc_stream_max_inter_frame_ms, to be removed in 3.0.0
+    - kind: changed
+      description: Runs application version 2.7.0
   artifacthub.io/images: |
     - name: grpc-streams-checker
-      image: ghcr.io/youngpabl0/grpc-streams-checker:2.6.1
+      image: ghcr.io/youngpabl0/grpc-streams-checker:2.7.0
       platforms:
         - linux/amd64
         - linux/arm64

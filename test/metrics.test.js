@@ -22,9 +22,17 @@ async function series(name) {
   return metric.values.filter((v) => v.labels.stream === labels.stream);
 }
 
+// The gap series of the stream, as the deprecated gauge in ms; the seconds gauge must agree.
+async function gapSeries() {
+  const ms = await series('grpc_stream_max_inter_frame_ms');
+  const seconds = (await series('grpc_stream_max_inter_frame_gap_seconds')).map((v) => v.value);
+  assert.deepEqual(seconds, ms.map((v) => v.value / 1000));
+  return ms;
+}
+
 test('a passing check sets the gap and data-age gauges', async () => {
   metrics.recordCheck(labels, result());
-  assert.deepEqual((await series('grpc_stream_max_inter_frame_ms')).map((v) => v.value), [300]);
+  assert.deepEqual((await gapSeries()).map((v) => v.value), [300]);
   assert.deepEqual((await series('grpc_stream_data_age_seconds')).map((v) => v.value), [0.5]);
 });
 
@@ -33,7 +41,7 @@ test('a check that measured nothing removes the gap and data-age series; counter
   metrics.recordCheck(labels, result({
     result: 'timeout', firstFrameMs: 0, maxGapMs: 0, frames: 0, error: 'no frame', dataAgeSeconds: null,
   }));
-  assert.deepEqual(await series('grpc_stream_max_inter_frame_ms'), []);
+  assert.deepEqual(await gapSeries(), []);
   assert.deepEqual(await series('grpc_stream_data_age_seconds'), []);
   assert.deepEqual((await series('grpc_stream_up')).map((v) => v.value), [0]);
   assert.deepEqual((await series('grpc_stream_frames_last_check')).map((v) => v.value), [0]);
@@ -44,7 +52,7 @@ test('a check that measured nothing removes the gap and data-age series; counter
 
   // the next good check brings the series back
   metrics.recordCheck(labels, result({ maxGapMs: 250, dataAgeSeconds: 1 }));
-  assert.deepEqual((await series('grpc_stream_max_inter_frame_ms')).map((v) => v.value), [250]);
+  assert.deepEqual((await gapSeries()).map((v) => v.value), [250]);
   assert.deepEqual((await series('grpc_stream_data_age_seconds')).map((v) => v.value), [1]);
 });
 
@@ -53,7 +61,7 @@ test('a failed check reports what it measured itself: the data age of a stale fr
   metrics.recordCheck(labels, result({
     result: 'stale', frames: 1, maxGapMs: 0, error: 'too old', failedRule: null, dataAgeSeconds: 60,
   }));
-  assert.deepEqual(await series('grpc_stream_max_inter_frame_ms'), []);
+  assert.deepEqual(await gapSeries(), []);
   assert.deepEqual((await series('grpc_stream_data_age_seconds')).map((v) => v.value), [60]);
 });
 
@@ -66,11 +74,11 @@ test('slow_first_frame and frame_gap checks keep what they measured: the first-f
     result: 'slow_first_frame', firstFrameMs: 2100, maxGapMs: 0, frames: 1, error: 'first frame after 2100ms', dataAgeSeconds: null,
   }));
   assert.equal(await firstFrameCount(), before + 1);
-  assert.deepEqual(await series('grpc_stream_max_inter_frame_ms'), []);
+  assert.deepEqual(await gapSeries(), []);
   assert.deepEqual((await series('grpc_stream_up')).map((v) => v.value), [0]);
 
   metrics.recordCheck(labels, result({ result: 'frame_gap', maxGapMs: 2500, frames: 3, error: '2500ms between frames 2 and 3' }));
-  assert.deepEqual((await series('grpc_stream_max_inter_frame_ms')).map((v) => v.value), [2500]);
+  assert.deepEqual((await gapSeries()).map((v) => v.value), [2500]);
   const byResult = (await metrics.register.getSingleMetric('grpc_stream_check_total').get()).values
     .filter((v) => v.labels.stream === labels.stream && ['slow_first_frame', 'frame_gap'].includes(v.labels.result));
   assert.equal(byResult.length, 2);
@@ -104,6 +112,50 @@ test('the help text of every metric with a unit in its name states that unit', a
     return null;
   };
   const withUnit = families.filter((m) => unit(m.name));
-  assert.ok(withUnit.length >= 7, `found ${withUnit.length}`);
+  assert.ok(withUnit.length >= 8, `found ${withUnit.length}`);
   for (const m of withUnit) assert.match(m.help, unit(m.name), m.name);
+});
+
+test('a scheduled stream starts at 0 the counters of every result and rule its config can produce', async () => {
+  const l = { ...labels, stream: 'zero' };
+  const bare = { name: 'zero' };
+  assert.deepEqual(metrics.possibleOutcomes(bare), { results: ['ok', 'timeout', 'insufficient_frames', 'error'], rules: [] });
+  const full = {
+    name: 'zero',
+    maxFirstFrameMs: 500,
+    maxGapMs: 1000,
+    expect: { fields: ['a'], match: { a: 'x' }, range: { b: { min: 0 } }, changes: ['c'] },
+    freshness: { field: 'ts', maxAgeSeconds: 10 },
+  };
+  assert.deepEqual(metrics.possibleOutcomes(full).results, ['ok', 'timeout', 'insufficient_frames', 'slow_first_frame', 'frame_gap', 'validation_failed', 'stale', 'error']);
+  assert.deepEqual(metrics.possibleOutcomes(full).rules, ['missing_field', 'mismatch', 'out_of_range', 'frozen', 'invalid_timestamp']);
+  assert.deepEqual(metrics.possibleOutcomes({ freshness: full.freshness }), {
+    results: ['ok', 'timeout', 'insufficient_frames', 'validation_failed', 'stale', 'error'], rules: ['invalid_timestamp'],
+  });
+
+  const values = async (name) => (await metrics.register.getSingleMetric(name).get()).values
+    .filter((v) => v.labels.stream === 'zero');
+  metrics.startStreamSeries(l, { expect: { fields: ['a'] } });
+  assert.deepEqual((await values('grpc_stream_check_total')).map((v) => [v.labels.result, v.value]),
+    [['ok', 0], ['timeout', 0], ['insufficient_frames', 0], ['validation_failed', 0], ['error', 0]]);
+  assert.deepEqual((await values('grpc_stream_validation_fail_total')).map((v) => [v.labels.rule, v.value]), [['missing_field', 0]]);
+  assert.deepEqual((await values('grpc_stream_frames_total')).map((v) => v.value), [0]);
+  assert.deepEqual(await values('grpc_stream_error_total'), [], 'gRPC codes are an open set: none start at 0');
+
+  // A check counts on top; starting again (a config reload) keeps the counts.
+  metrics.recordCheck(l, result({ result: 'validation_failed', failedRule: 'missing_field' }));
+  metrics.startStreamSeries(l, { expect: { fields: ['a'] } });
+  assert.equal((await values('grpc_stream_check_total')).find((v) => v.labels.result === 'validation_failed').value, 1);
+  assert.equal((await values('grpc_stream_validation_fail_total'))[0].value, 1);
+
+  await metrics.removeStream(l);
+  assert.deepEqual(await values('grpc_stream_check_total'), []);
+  assert.deepEqual(await values('grpc_stream_validation_fail_total'), []);
+  assert.deepEqual(await values('grpc_stream_frames_total'), []);
+});
+
+test('build info: one series, value 1, the version of package.json', async () => {
+  const { version } = require('../package.json');
+  const info = (await metrics.register.getSingleMetric('grpc_streams_checker_build_info').get()).values;
+  assert.deepEqual(info.map((v) => [v.labels, v.value]), [[{ version }, 1]]);
 });

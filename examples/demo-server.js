@@ -14,7 +14,7 @@
  * Flags for failure-mode demos:
  *   --silent      open the stream but never send a frame  -> result: timeout
  *   --broken      send frames with missing fields         -> result: validation_failed
- *   --slow=2000   delay between frames, ms                -> watch max_inter_frame_ms
+ *   --slow=2000   delay between frames, ms                -> watch max_inter_frame_gap_seconds
  *   --stale       keep sending one cached tick, 60s old    -> result: stale (with a freshness rule)
  *   --error=UNAVAILABLE   end every stream with this gRPC status -> result: error{code}
  *   --stall=20    send frames for 20 s, then keep each stream open and silent

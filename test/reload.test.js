@@ -73,6 +73,8 @@ test('a valid reload swaps the stream set, reschedules it and removes the series
   assert.equal(hasStream(lines, 'b'), false); // gauges, counters with extra labels, histogram buckets
   assert.ok(hasStream(lines, 'a') && hasStream(lines, 'c'));
   assert.ok(lines.some((l) => l.startsWith('grpc_stream_first_frame_duration_seconds_bucket') && l.includes('stream="a"')));
+  // the stream added by the reload starts its counters at 0
+  assert.ok(lines.some((l) => l.startsWith('grpc_stream_check_total') && l.includes('stream="c"') && l.includes('result="timeout"') && l.endsWith(' 0')));
 });
 
 test('a stream whose labels change loses its old series', async (t) => {

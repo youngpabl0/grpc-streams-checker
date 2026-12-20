@@ -667,7 +667,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Checks by result",
-      "description": "Checks per result label, per minute. Every failure mode has its own result.",
+      "description": "Checks per result label, per minute. Every failure mode has its own result. A result with no checks in the time range has no legend row.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -684,7 +684,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (result) (increase(grpc_stream_check_total{stream=~\"$stream\"}[$__interval]))",
+          "expr": "sum by (result) (increase(grpc_stream_check_total{stream=~\"$stream\"}[$__interval])) > 0",
           "legendFormat": "{{result}}",
           "refId": "A",
           "range": true
@@ -924,7 +924,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Validation failures by rule",
-      "description": "Frames that failed payload validation, by stream and rule (missing_field, mismatch, out_of_range, frozen, invalid_timestamp), per minute.",
+      "description": "Checks that failed payload validation, by stream and rule (missing_field, mismatch, out_of_range, frozen, invalid_timestamp), per minute. A rule with no failures in the time range has no legend row.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -941,7 +941,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (stream, rule) (increase(grpc_stream_validation_fail_total{stream=~\"$stream\"}[$__interval]))",
+          "expr": "sum by (stream, rule) (increase(grpc_stream_validation_fail_total{stream=~\"$stream\"}[$__interval])) > 0",
           "legendFormat": "{{stream}} {{rule}}",
           "refId": "A",
           "range": true
@@ -1153,7 +1153,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (stream) (grpc_stream_max_inter_frame_ms{stream=~\"$stream\"})",
+          "expr": "max by (stream) (grpc_stream_max_inter_frame_gap_seconds{stream=~\"$stream\"})",
           "legendFormat": "{{stream}}",
           "refId": "A",
           "range": true
@@ -1161,7 +1161,7 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "ms",
+          "unit": "s",
           "custom": {
             "drawStyle": "line",
             "lineWidth": 2,
@@ -1187,7 +1187,7 @@
               },
               {
                 "color": "red",
-                "value": 5000
+                "value": 5
               }
             ]
           }

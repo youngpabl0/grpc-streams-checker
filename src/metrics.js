@@ -42,9 +42,16 @@ const firstFrameSeconds = new client.Histogram({
   registers: [register],
 });
 
+const maxInterFrameGapSeconds = new client.Gauge({
+  name: 'grpc_stream_max_inter_frame_gap_seconds',
+  help: 'Largest gap between consecutive frames within the last check, in seconds.',
+  labelNames: ['stream', 'method', 'addr', 'dc'],
+  registers: [register],
+});
+
 const maxInterFrameMs = new client.Gauge({
   name: 'grpc_stream_max_inter_frame_ms',
-  help: 'Largest gap between consecutive frames within the last check, in milliseconds.',
+  help: 'Deprecated, will be removed in 3.0.0: use grpc_stream_max_inter_frame_gap_seconds. Largest gap between consecutive frames within the last check, in milliseconds.',
   labelNames: ['stream', 'method', 'addr', 'dc'],
   registers: [register],
 });
@@ -85,6 +92,52 @@ const probeSuccessRatio = new client.Gauge({
   labelNames: ['stream', 'method', 'addr', 'dc'],
   registers: [register],
 });
+
+// ---- series that start at 0 -------------------------------------------------
+
+const CHECK_RESULTS = ['ok', 'timeout', 'insufficient_frames', 'slow_first_frame', 'frame_gap', 'validation_failed', 'stale', 'error'];
+
+/**
+ * The check results and validation rules a stream's config can produce. Every
+ * stream can pass, time out, get too few frames or fail with an error; the
+ * other results and the rules need the setting that checks for them.
+ *
+ * @param {object} s stream config
+ * @return {{results: string[], rules: string[]}}
+ */
+function possibleOutcomes(s) {
+  const expect = s.expect || {};
+  const rules = [];
+  if (expect.fields !== undefined) rules.push('missing_field');
+  if (expect.match !== undefined) rules.push('mismatch');
+  if (expect.range !== undefined) rules.push('out_of_range');
+  if (expect.changes !== undefined) rules.push('frozen');
+  if (s.freshness) rules.push('invalid_timestamp');
+  const needs = {
+    slow_first_frame: s.maxFirstFrameMs !== undefined,
+    frame_gap: s.maxGapMs !== undefined,
+    validation_failed: rules.length > 0,
+    stale: Boolean(s.freshness),
+  };
+  return { results: CHECK_RESULTS.filter((r) => needs[r] ?? true), rules };
+}
+
+/**
+ * Start the counters of a scheduled stream at 0: the check counter of every
+ * result and the validation counter of every rule its config can produce, and
+ * the frame counter. increase() then counts the first event of a series that
+ * a scrape saw at 0. Adding 0 to a series that exists changes nothing, so a
+ * config reload can call this again for a kept stream.
+ *
+ * @param {object} labels { stream, method, addr, dc }
+ * @param {object} s stream config
+ */
+function startStreamSeries(labels, s) {
+  const { results, rules } = possibleOutcomes(s);
+  for (const result of results) checkTotal.inc({ ...labels, result }, 0);
+  for (const rule of rules) validationFailTotal.inc({ ...labels, rule }, 0);
+  framesTotal.inc(labels, 0);
+}
 
 // ---- held subscription (streams with `hold`) ---------------------------------
 
@@ -201,6 +254,14 @@ const lastSuccess = new client.Gauge({
   registers: [register],
 });
 
+const buildInfo = new client.Gauge({
+  name: 'grpc_streams_checker_build_info',
+  help: 'Always 1; the version label is the version of the running checker.',
+  labelNames: ['version'],
+  registers: [register],
+});
+buildInfo.set({ version: require('../package.json').version }, 1);
+
 const lastRun = new client.Gauge({
   name: 'grpc_stream_last_run_timestamp_seconds',
   help: 'Unix timestamp of the last completed check run.',
@@ -230,8 +291,13 @@ function recordCheck(labels, out) {
   const received = out.framesReceived ?? out.frames;
   if (received > 0) framesTotal.inc(labels, received);
   framesLastCheck.set(labels, out.frames);
-  if (out.frames > 1) maxInterFrameMs.set(labels, out.maxGapMs);
-  else maxInterFrameMs.remove(labels);
+  if (out.frames > 1) {
+    maxInterFrameGapSeconds.set(labels, out.maxGapMs / 1000);
+    maxInterFrameMs.set(labels, out.maxGapMs);
+  } else {
+    maxInterFrameGapSeconds.remove(labels);
+    maxInterFrameMs.remove(labels);
+  }
   if (out.dataAgeSeconds != null) dataAgeSeconds.set(labels, out.dataAgeSeconds);
   else dataAgeSeconds.remove(labels);
   if (out.probes) probeSuccessRatio.set(labels, out.probesOk / out.probes);
@@ -241,7 +307,7 @@ function recordCheck(labels, out) {
 
 // Every family keyed by a stream; the last three carry one more label.
 const STREAM_FAMILIES = [
-  up, firstFrameSeconds, maxInterFrameMs, framesLastCheck, framesTotal, dataAgeSeconds, probeSuccessRatio, lastSuccess,
+  up, firstFrameSeconds, maxInterFrameGapSeconds, maxInterFrameMs, framesLastCheck, framesTotal, dataAgeSeconds, probeSuccessRatio, lastSuccess,
 ];
 const STREAM_FAMILIES_EXTRA_LABEL = [checkTotal, errorTotal, validationFailTotal];
 
@@ -265,10 +331,13 @@ module.exports = {
   register,
   recordCheck,
   removeStream,
+  startStreamSeries,
+  possibleOutcomes,
   up,
   checkTotal,
   errorTotal,
   firstFrameSeconds,
+  maxInterFrameGapSeconds,
   maxInterFrameMs,
   framesLastCheck,
   framesTotal,
@@ -277,6 +346,7 @@ module.exports = {
   probeSuccessRatio,
   lastSuccess,
   lastRun,
+  buildInfo,
   startHoldSeries,
   recordHoldReset,
   removeHoldSeries,

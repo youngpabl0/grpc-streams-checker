@@ -5,6 +5,47 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-20
+
+### Added
+- Gauge `grpc_stream_max_inter_frame_gap_seconds`: the largest gap between
+  consecutive frames within the last check, in seconds, the base unit of
+  the Prometheus naming guide. It is set and removed together with
+  `grpc_stream_max_inter_frame_ms`.
+- Gauge `grpc_streams_checker_build_info{version}`, always 1, with the
+  version of the running checker.
+- README "Metrics": which counters start at 0, and what happens to the
+  `dc` label when the scrape config also sets a target label `dc` (it
+  becomes `exported_dc` unless `honor_labels: true`), with what to do.
+
+### Changed
+- When a stream is scheduled (at startup or added by a config reload), its
+  counters start at 0: `grpc_stream_check_total` for every result its
+  config can produce, `grpc_stream_validation_fail_total` for every rule it
+  can fail, and `grpc_stream_frames_total`. Before, a series appeared with
+  its first event, and `increase()` does not count the first sample of a
+  new series: `GrpcStreamPayloadInvalid` did not fire for the first
+  invalid check after a restart, and `GrpcStreamDataStale` fired one check
+  later. A stream with every setting exports up to 14 counter series from
+  its start (8 results, 5 rules, frames), all removed with the stream on a
+  config reload. `grpc_stream_error_total{code}` does not start at 0: the
+  set of gRPC codes is open (17 codes), see the README.
+- Alert `GrpcStreamStuttering` uses `grpc_stream_max_inter_frame_gap_seconds > 5`
+  (the same 5 seconds as before); its summary shows the gap as a duration,
+  for example "8s". Rules that copied the old expression keep working until
+  3.0.0.
+- Dashboard: the panel "Max inter-frame gap" reads the seconds gauge; the
+  panels "Checks by result" and "Validation failures by rule" leave out
+  zero rows, so the counters that start at 0 do not fill their legends.
+- Helm chart 0.9.0 with appVersion 2.7.0.
+
+### Deprecated
+- Gauge `grpc_stream_max_inter_frame_ms`: it will be removed in 3.0.0. Use
+  `grpc_stream_max_inter_frame_gap_seconds` (divide old thresholds by
+  1000). Until then both are exported, so queries on `_ms` keep working.
+
+No metric was renamed or removed and no label or port changed.
+
 ## [2.6.1] - 2026-12-20
 
 ### Added

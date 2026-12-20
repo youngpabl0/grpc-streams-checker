@@ -60,7 +60,7 @@ docker run --rm -v "$PWD":/w -w /w grafana/alloy:v1.23.0 validate deploy/alloy/c
 - Never cut validation or error handling: a bad config exits with code 2 and names the setting.
 - Non-trivial logic gets a test in `test/`.
 - Alert rules live only in `deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`. The chart and the compose demo load that file; nothing duplicates it.
-- A change to metrics or config updates the README (metrics table, configuration and environment overrides) and `CHANGELOG.md`. New metrics keep the label set `stream`, `method`, `addr`, `dc`.
+- A change to metrics or config updates the README (metrics table, configuration and environment overrides) and `CHANGELOG.md`. New per-stream metrics keep the label set `stream`, `method`, `addr`, `dc`.
 - Flag a breaking change as breaking, in the commit message and in `CHANGELOG.md`.
 - New source files carry the SPDX header (`Apache-2.0`) like the existing ones.
 
