@@ -115,7 +115,7 @@ test('demo server --stall: a check passes, a held stream resets with reason sile
   }
 });
 
-test('daemon serves /healthz and /metrics, 404 elsewhere, and exits on SIGTERM', async () => {
+test('daemon serves /, /healthz and /metrics, 404 elsewhere, and exits on SIGTERM', async () => {
   const port = await freePort();
   const child = spawn(process.execPath, ['src/index.js'], {
     cwd: ROOT,
@@ -134,6 +134,14 @@ test('daemon serves /healthz and /metrics, 404 elsewhere, and exits on SIGTERM',
       });
     });
     const base = `http://127.0.0.1:${port}`;
+
+    const landing = await fetch(`${base}/`);
+    assert.equal(landing.status, 200);
+    assert.match(landing.headers.get('content-type'), /^text\/html/);
+    const page = await landing.text();
+    assert.match(page, /<h1>grpc-streams-checker<\/h1>/);
+    assert.match(page, /<a href="metrics">/);
+    assert.equal((await fetch(`${base}/?x=1`)).status, 200);
 
     const health = await fetch(`${base}/healthz`);
     assert.equal(health.status, 200);

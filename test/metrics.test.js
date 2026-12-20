@@ -94,3 +94,16 @@ test('the probe success ratio follows the last check of several probes and goes 
   metrics.recordCheck(labels, result());
   assert.deepEqual(await series('grpc_stream_probe_success_ratio'), []);
 });
+
+test('the help text of every metric with a unit in its name states that unit', async () => {
+  const families = (await metrics.register.getMetricsAsJSON()).filter((m) => m.name.startsWith('grpc_stream_'));
+  const unit = (name) => {
+    if (name.endsWith('_timestamp_seconds')) return /Unix timestamp/;
+    if (name.endsWith('_seconds')) return /in seconds/;
+    if (name.endsWith('_ms')) return /in milliseconds/;
+    return null;
+  };
+  const withUnit = families.filter((m) => unit(m.name));
+  assert.ok(withUnit.length >= 7, `found ${withUnit.length}`);
+  for (const m of withUnit) assert.match(m.help, unit(m.name), m.name);
+});

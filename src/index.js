@@ -302,7 +302,13 @@ function main() {
 
   const httpServer = http.createServer(async (req, res) => {
     const route = req.method === 'GET' || req.method === 'HEAD' ? req.url.split('?')[0] : '';
-    if (route === '/healthz') {
+    if (route === '/') {
+      // Landing page: the name and links (relative, so they work behind a path prefix).
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.end('<!DOCTYPE html><html><head><title>grpc-streams-checker</title></head><body>'
+        + '<h1>grpc-streams-checker</h1><p><a href="metrics">Metrics</a></p><p><a href="healthz">Health</a></p>'
+        + '</body></html>\n');
+    } else if (route === '/healthz') {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.end('ok');
     } else if (route === '/metrics') {

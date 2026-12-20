@@ -36,7 +36,7 @@ const errorTotal = new client.Counter({
 
 const firstFrameSeconds = new client.Histogram({
   name: 'grpc_stream_first_frame_duration_seconds',
-  help: 'Time to first frame, as a histogram.',
+  help: 'Time to the first frame of a check, in seconds.',
   labelNames: ['stream', 'method', 'addr', 'dc'],
   buckets: [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10],
   registers: [register],
@@ -44,7 +44,7 @@ const firstFrameSeconds = new client.Histogram({
 
 const maxInterFrameMs = new client.Gauge({
   name: 'grpc_stream_max_inter_frame_ms',
-  help: 'Largest gap between consecutive frames within the last check.',
+  help: 'Largest gap between consecutive frames within the last check, in milliseconds.',
   labelNames: ['stream', 'method', 'addr', 'dc'],
   registers: [register],
 });
@@ -67,14 +67,14 @@ const framesTotal = new client.Counter({
 
 const validationFailTotal = new client.Counter({
   name: 'grpc_stream_validation_fail_total',
-  help: 'Frames that failed payload validation, by rule.',
+  help: 'Checks that failed payload validation, by rule (missing_field|mismatch|out_of_range|frozen|invalid_timestamp).',
   labelNames: ['stream', 'method', 'addr', 'dc', 'rule'],
   registers: [register],
 });
 
 const dataAgeSeconds = new client.Gauge({
   name: 'grpc_stream_data_age_seconds',
-  help: 'Largest age of the data in the frames of the last check (now minus the frame timestamp), for streams with a freshness rule.',
+  help: 'Largest age of the data in the frames of the last check (now minus the frame timestamp), in seconds, for streams with a freshness rule.',
   labelNames: ['stream', 'method', 'addr', 'dc'],
   registers: [register],
 });
@@ -104,7 +104,7 @@ const holdResetsTotal = new client.Counter({
 
 const holdDurationSeconds = new client.Histogram({
   name: 'grpc_stream_hold_duration_seconds',
-  help: 'How long a held subscription lived, from open to its reset.',
+  help: 'How long a held subscription lived, from open to its reset, in seconds.',
   labelNames: ['stream', 'method', 'addr', 'dc'],
   buckets: [0.5, 1, 2, 5, 15, 30, 60, 300, 900, 3600, 21600, 86400],
   registers: [register],

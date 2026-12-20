@@ -645,8 +645,11 @@ automatically; you only need `protoIncludeDirs` for *your* shared imports.
 
 ## Metrics
 
-Served at `:4777/metrics` (`/healthz` for liveness). Labels on every per-stream metric:
-`stream`, `method` (the RPC method, which powers per-method dashboards), `addr`, `dc`.
+Served at `:4777/metrics` (`/healthz` for liveness; `/` is a small page that links both). Labels on
+every per-stream metric: `stream`, `method` (the RPC method, which powers per-method dashboards),
+`addr`, `dc`. Durations and ages are in seconds, except `grpc_stream_max_inter_frame_ms`, which is
+in milliseconds; timestamps are Unix seconds. The Node.js client also exports the standard
+`process_*` and `nodejs_*` metrics of the checker process.
 
 Success rate by method, the query behind the dashboard panels above:
 
@@ -662,10 +665,10 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 | `grpc_stream_check_total{result}` | counter | checks by outcome: `ok`/`timeout`/`insufficient_frames`/`slow_first_frame`/`frame_gap`/`validation_failed`/`stale`/`error` |
 | `grpc_stream_error_total{code}` | counter | failures by gRPC status code (`UNAVAILABLE`, `DEADLINE_EXCEEDED`, …) |
 | `grpc_stream_first_frame_duration_seconds` | histogram | time to first frame of every check that got a frame (percentiles over time); with several probes the slowest, when every probe got one |
-| `grpc_stream_max_inter_frame_ms` | gauge | worst gap between frames within the last check (sustained-flow health); absent after a check with fewer than two frames |
+| `grpc_stream_max_inter_frame_ms` | gauge | worst gap between frames within the last check, in milliseconds (sustained-flow health); absent after a check with fewer than two frames |
 | `grpc_stream_frames_last_check` | gauge | frames received in the last check |
 | `grpc_stream_frames_total` | counter | frames received, ever (all probes of a check) |
-| `grpc_stream_validation_fail_total{rule}` | counter | payload failures: `missing_field`/`mismatch`/`out_of_range`/`frozen`/`invalid_timestamp` |
+| `grpc_stream_validation_fail_total{rule}` | counter | checks that failed payload validation, by the rule that failed: `missing_field`/`mismatch`/`out_of_range`/`frozen`/`invalid_timestamp` |
 | `grpc_stream_data_age_seconds` | gauge | largest age of the data in the frames of the last check (streams with a `freshness` rule); absent after a check that measured no data age |
 | `grpc_stream_probe_success_ratio` | gauge | share of the probes of the last check that passed, 0 to 1; only for streams with [`probesPerRun`](#several-probes-per-run) above 1 |
 | `grpc_stream_hold_resets_total{reason}` | counter | resets of the [held subscription](#long-lived-subscription-hold) after it delivered frames: `silence`/`ended`/`error`; all three start at 0 |
@@ -839,7 +842,7 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
 
 Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
 and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.8.0 -f my-values.yaml`.
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.8.1 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.

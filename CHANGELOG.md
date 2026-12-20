@@ -5,6 +5,30 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-20
+
+### Added
+- A landing page on `/`: the name of the checker and links to `/metrics`
+  and `/healthz`, as the Prometheus guide on writing exporters suggests.
+  The links are relative, so they also work behind a path prefix. Before,
+  `/` answered 404.
+
+### Changed
+- The `# HELP` texts name the unit of every metric that has one in its
+  name: `grpc_stream_max_inter_frame_ms` says milliseconds,
+  `grpc_stream_first_frame_duration_seconds`, `grpc_stream_data_age_seconds`
+  and `grpc_stream_hold_duration_seconds` say seconds.
+- The help text of `grpc_stream_validation_fail_total` says what it has
+  always counted: checks that failed payload validation, one per check, by
+  the rule that failed, and lists the five rules. It said "frames" before.
+- README "Metrics": the units of durations, ages and timestamps, the
+  landing page, and the `process_*` and `nodejs_*` metrics of the checker
+  process.
+- Helm chart 0.8.1 with appVersion 2.6.1.
+
+No metric, label, unit or port changed: dashboards, alert rules and queries
+work as before.
+
 ## [2.6.0] - 2026-12-19
 
 ### Added
