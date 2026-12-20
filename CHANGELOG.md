@@ -41,15 +41,15 @@ screenshot differ from 2.7.0.
   config can produce, `grpc_stream_validation_fail_total` for every rule it
   can fail, and `grpc_stream_frames_total`. Before, a series appeared with
   its first event, and `increase()` does not count the first sample of a
-  new series: `GrpcStreamPayloadInvalid` did not fire for the first
-  invalid check after a restart, and `GrpcStreamDataStale` fired one check
-  later. A stream with every setting exports up to 14 counter series from
+  new series: `GrpcStreamPayloadInvalid` and `GrpcStreamDataStale` did
+  not fire for the first invalid or stale check after a restart, and a
+  single such check was missed entirely. A stream with every setting exports up to 14 counter series from
   its start (8 results, 5 rules, frames), all removed with the stream on a
   config reload. `grpc_stream_error_total{code}` does not start at 0: the
   set of gRPC codes is open (17 codes), see the README.
 - Alert `GrpcStreamStuttering` uses `grpc_stream_max_inter_frame_gap_seconds > 5`
   (the same 5 seconds as before); its summary shows the gap as a duration,
-  for example "8s". Rules that copied the old expression keep working until
+  for example "6.011s". Rules that copied the old expression keep working until
   3.0.0.
 - Dashboard: the panel "Max inter-frame gap" reads the seconds gauge; the
   panels "Checks by result" and "Validation failures by rule" leave out
