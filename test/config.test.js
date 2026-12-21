@@ -439,3 +439,20 @@ test('INTERVAL_SECONDS=abc stops the daemon with exit code 2 and the reason', ()
   const { msg } = JSON.parse(run.stdout.trim().split('\n').pop());
   assert.match(msg, /"intervalSeconds" \(or env INTERVAL_SECONDS\) must be a positive number, got "abc"/);
 });
+
+test('perEndpoint: a boolean on a host:port target; grpc-web, probesPerRun above 1 and a scheme are config errors', () => {
+  const load = (stream, top = { addr: 'pool.example:50051' }) => loadConfig(tmpConfig({ ...top, streams: [{ ...validStream, ...stream }] }), {});
+  assert.equal(load({ perEndpoint: true }).streams[0].perEndpoint, true);
+  assert.equal(load({ perEndpoint: true, probesPerRun: 1, hold: { maxSilenceSeconds: 10 } }).streams[0].perEndpoint, true);
+  assert.equal(load({ perEndpoint: false, probesPerRun: 3 }).streams[0].probesPerRun, 3);
+  for (const addr of ['pool.example', '10.0.0.1:443', '[::1]:50051']) assert.ok(load({ perEndpoint: true, addr }));
+
+  assert.throws(() => load({ perEndpoint: 'yes' }), /stream "s1": "perEndpoint" must be true or false/);
+  assert.throws(() => load({ perEndpoint: true, transport: 'grpc-web' }),
+    /"perEndpoint" cannot be used with "transport": "grpc-web": the grpc-web client connects by URL/);
+  assert.throws(() => load({ perEndpoint: true, probesPerRun: 2 }), /"perEndpoint" cannot be used with "probesPerRun" above 1/);
+  for (const addr of ['dns:///pool.example:50051', 'unix:/tmp/grpc.sock', '::1']) {
+    assert.throws(() => load({ perEndpoint: true, addr }), /"perEndpoint" needs "addr" as host:port/, addr);
+  }
+  assert.throws(() => load({ perEndpoint: true }, { addr: 'ipv4:10.0.0.1:1' }), /"perEndpoint" needs "addr" as host:port.*"ipv4:10\.0\.0\.1:1"/);
+});

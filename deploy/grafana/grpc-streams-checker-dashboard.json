@@ -525,8 +525,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (stream) (grpc_stream_up{stream=~\"$stream\"})",
-          "legendFormat": "{{stream}}",
+          "expr": "max by (stream, endpoint) (grpc_stream_up{stream=~\"$stream\"})",
+          "legendFormat": "{{stream}} {{endpoint}}",
           "refId": "A",
           "range": true
         }
@@ -608,8 +608,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "(sum by (stream) (rate(grpc_stream_check_total{stream=~\"$stream\",result=\"ok\"}[5m])) or 0 * sum by (stream) (rate(grpc_stream_check_total{stream=~\"$stream\"}[5m]))) / sum by (stream) (rate(grpc_stream_check_total{stream=~\"$stream\"}[5m]))",
-          "legendFormat": "{{stream}}",
+          "expr": "(sum by (stream, endpoint) (rate(grpc_stream_check_total{stream=~\"$stream\",result=\"ok\"}[5m])) or 0 * sum by (stream, endpoint) (rate(grpc_stream_check_total{stream=~\"$stream\"}[5m]))) / sum by (stream, endpoint) (rate(grpc_stream_check_total{stream=~\"$stream\"}[5m]))",
+          "legendFormat": "{{stream}} {{endpoint}}",
           "refId": "A",
           "range": true
         },
@@ -618,8 +618,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (stream) (grpc_stream_probe_success_ratio{stream=~\"$stream\"})",
-          "legendFormat": "{{stream}} probes ok, last check",
+          "expr": "max by (stream, endpoint) (grpc_stream_probe_success_ratio{stream=~\"$stream\"})",
+          "legendFormat": "{{stream}} {{endpoint}} probes ok, last check",
           "refId": "B",
           "range": true
         }
@@ -1091,8 +1091,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (stream, le) (rate(grpc_stream_first_frame_duration_seconds_bucket{stream=~\"$stream\"}[5m])))",
-          "legendFormat": "{{stream}}",
+          "expr": "histogram_quantile(0.95, sum by (stream, endpoint, le) (rate(grpc_stream_first_frame_duration_seconds_bucket{stream=~\"$stream\"}[5m])))",
+          "legendFormat": "{{stream}} {{endpoint}}",
           "refId": "A",
           "range": true
         }
@@ -1153,8 +1153,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (stream) (grpc_stream_max_inter_frame_gap_seconds{stream=~\"$stream\"})",
-          "legendFormat": "{{stream}}",
+          "expr": "max by (stream, endpoint) (grpc_stream_max_inter_frame_gap_seconds{stream=~\"$stream\"})",
+          "legendFormat": "{{stream}} {{endpoint}}",
           "refId": "A",
           "range": true
         }
@@ -1231,8 +1231,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (stream) (grpc_stream_data_age_seconds{stream=~\"$stream\"})",
-          "legendFormat": "{{stream}}",
+          "expr": "max by (stream, endpoint) (grpc_stream_data_age_seconds{stream=~\"$stream\"})",
+          "legendFormat": "{{stream}} {{endpoint}}",
           "refId": "A",
           "range": true
         }
@@ -1297,8 +1297,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (stream) (grpc_stream_frames_last_check{stream=~\"$stream\"})",
-          "legendFormat": "{{stream}}",
+          "expr": "max by (stream, endpoint) (grpc_stream_frames_last_check{stream=~\"$stream\"})",
+          "legendFormat": "{{stream}} {{endpoint}}",
           "refId": "A",
           "range": true
         }
@@ -1360,8 +1360,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (stream) (time() - grpc_stream_last_success_timestamp_seconds{stream=~\"$stream\"}) or max by (stream) (grpc_stream_up{stream=~\"$stream\"} * 0 - 1)",
-          "legendFormat": "{{stream}}",
+          "expr": "max by (stream, endpoint) (time() - grpc_stream_last_success_timestamp_seconds{stream=~\"$stream\"}) or max by (stream, endpoint) (grpc_stream_up{stream=~\"$stream\"} * 0 - 1)",
+          "legendFormat": "{{stream}} {{endpoint}}",
           "refId": "A",
           "range": false,
           "instant": true
@@ -1644,7 +1644,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (alertname, severity, stream) (ALERTS{alertstate=\"firing\", alertname=~\"GrpcStream.*\", severity!=\"info\"})",
+          "expr": "max by (alertname, severity, stream, endpoint) (ALERTS{alertstate=\"firing\", alertname=~\"GrpcStream.*\", severity!=\"info\"})",
           "legendFormat": "",
           "refId": "A",
           "range": false,
@@ -1663,11 +1663,13 @@
             "indexByName": {
               "alertname": 0,
               "stream": 1,
-              "severity": 2
+              "endpoint": 2,
+              "severity": 3
             },
             "renameByName": {
               "alertname": "Alert",
               "stream": "Stream",
+              "endpoint": "Endpoint",
               "severity": "Severity"
             }
           }

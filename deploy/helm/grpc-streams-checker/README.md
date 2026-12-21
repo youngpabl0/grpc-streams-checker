@@ -5,8 +5,8 @@ monitoring for gRPC streams (server-side, bidirectional and client-side, nativel
 grpc-web). It opens every stream like a real client, demands real frames with valid payloads, and
 exports Prometheus metrics you can page on.
 
-Chart version 0.10.x is versioned separately from the application; this chart runs application
-version 2.8.0 (`appVersion`).
+Chart version 0.11.x is versioned separately from the application; this chart runs application
+version 2.9.0 (`appVersion`).
 
 ## What the chart installs
 
@@ -29,21 +29,21 @@ Pods roll on `helm upgrade` when the config or the protos change (a checksum ann
 ## Install
 
 ```bash
-helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.10.0 \
+helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.11.0 \
   --namespace monitoring --create-namespace \
   -f my-values.yaml
 ```
 
-The default image is `ghcr.io/youngpabl0/grpc-streams-checker:2.8.0` (linux/amd64, linux/arm64).
+The default image is `ghcr.io/youngpabl0/grpc-streams-checker:2.9.0` (linux/amd64, linux/arm64).
 The image and the chart are published to ghcr.io on every release.
 To run your own build, set `image.repository` and `image.tag`.
 
 ## Configuring streams
 
 `config` is rendered as `streams.json`, with the same schema as
-[`streams.example.json`](https://github.com/youngpabl0/grpc-streams-checker/blob/v2.8.0/streams.example.json);
+[`streams.example.json`](https://github.com/youngpabl0/grpc-streams-checker/blob/v2.9.0/streams.example.json);
 every key is described in the
-[Configuration](https://github.com/youngpabl0/grpc-streams-checker/blob/v2.8.0/README.md#configuration)
+[Configuration](https://github.com/youngpabl0/grpc-streams-checker/blob/v2.9.0/README.md#configuration)
 section of the README. A minimal `my-values.yaml`:
 
 ```yaml
@@ -73,6 +73,12 @@ env:
 Auth tokens belong in a `Secret` exposed as an env var; the config references it as
 `${GRPC_TOKEN}`, so no credentials live in the ConfigMap. When every stream uses
 `"reflection": true`, drop the example proto with `--set protos=null`.
+
+To check every pod behind a service on its own, point a stream at a headless Service
+(`clusterIP: None`) and set `perEndpoint: true`: the checker resolves the name on every run and
+checks each pod address, with one series per address (label `endpoint`); see
+[Every replica on its own](https://github.com/youngpabl0/grpc-streams-checker/blob/v2.9.0/README.md#every-replica-on-its-own-perendpoint).
+The checker needs no extra RBAC for this: it only resolves DNS.
 
 ## Values
 
@@ -116,7 +122,7 @@ See [`values.yaml`](values.yaml) for every key with comments.
 
 The metrics (`grpc_stream_*` and `grpc_streams_checker_build_info`) and the alert rules, with the error budget alerts and their SLO
 target, are described in the
-[README](https://github.com/youngpabl0/grpc-streams-checker/blob/v2.8.0/README.md#alerting).
+[README](https://github.com/youngpabl0/grpc-streams-checker/blob/v2.9.0/README.md#alerting).
 A Grafana dashboard ships in
 [`deploy/grafana/`](https://github.com/youngpabl0/grpc-streams-checker/tree/main/deploy/grafana).
 

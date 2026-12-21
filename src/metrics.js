@@ -9,26 +9,30 @@ const client = require('@prometheus-io/client');
 const register = new client.Registry();
 client.collectDefaultMetrics({ register });
 
+// Per-stream check metrics carry `endpoint` ("ip:port") for streams with
+// perEndpoint, one series per address; other streams leave it out, so their
+// series are the same as without the label. The hold metrics never carry it.
+
 // ---- liveness of the stream itself -----------------------------------------
 
 const up = new client.Gauge({
   name: 'grpc_stream_up',
   help: '1 if the last check passed (frames arrived and validation passed), else 0.',
-  labelNames: ['stream', 'method', 'addr', 'dc'],
+  labelNames: ['stream', 'method', 'addr', 'dc', 'endpoint'],
   registers: [register],
 });
 
 const checkTotal = new client.Counter({
   name: 'grpc_stream_check_total',
   help: 'Total stream checks, by result (ok|timeout|insufficient_frames|slow_first_frame|frame_gap|validation_failed|stale|error).',
-  labelNames: ['stream', 'method', 'addr', 'dc', 'result'],
+  labelNames: ['stream', 'method', 'addr', 'dc', 'endpoint', 'result'],
   registers: [register],
 });
 
 const errorTotal = new client.Counter({
   name: 'grpc_stream_error_total',
   help: 'Stream check errors by gRPC status code.',
-  labelNames: ['stream', 'method', 'addr', 'dc', 'code'],
+  labelNames: ['stream', 'method', 'addr', 'dc', 'endpoint', 'code'],
   registers: [register],
 });
 
@@ -37,7 +41,7 @@ const errorTotal = new client.Counter({
 const firstFrameSeconds = new client.Histogram({
   name: 'grpc_stream_first_frame_duration_seconds',
   help: 'Time to the first frame of a check, in seconds.',
-  labelNames: ['stream', 'method', 'addr', 'dc'],
+  labelNames: ['stream', 'method', 'addr', 'dc', 'endpoint'],
   buckets: [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10],
   registers: [register],
 });
@@ -45,14 +49,14 @@ const firstFrameSeconds = new client.Histogram({
 const maxInterFrameGapSeconds = new client.Gauge({
   name: 'grpc_stream_max_inter_frame_gap_seconds',
   help: 'Largest gap between consecutive frames within the last check, in seconds.',
-  labelNames: ['stream', 'method', 'addr', 'dc'],
+  labelNames: ['stream', 'method', 'addr', 'dc', 'endpoint'],
   registers: [register],
 });
 
 const maxInterFrameMs = new client.Gauge({
   name: 'grpc_stream_max_inter_frame_ms',
   help: 'Deprecated, will be removed in 3.0.0: use grpc_stream_max_inter_frame_gap_seconds. Largest gap between consecutive frames within the last check, in milliseconds.',
-  labelNames: ['stream', 'method', 'addr', 'dc'],
+  labelNames: ['stream', 'method', 'addr', 'dc', 'endpoint'],
   registers: [register],
 });
 
@@ -61,35 +65,35 @@ const maxInterFrameMs = new client.Gauge({
 const framesLastCheck = new client.Gauge({
   name: 'grpc_stream_frames_last_check',
   help: 'Frames received during the last check.',
-  labelNames: ['stream', 'method', 'addr', 'dc'],
+  labelNames: ['stream', 'method', 'addr', 'dc', 'endpoint'],
   registers: [register],
 });
 
 const framesTotal = new client.Counter({
   name: 'grpc_stream_frames_total',
   help: 'Total frames received across all checks.',
-  labelNames: ['stream', 'method', 'addr', 'dc'],
+  labelNames: ['stream', 'method', 'addr', 'dc', 'endpoint'],
   registers: [register],
 });
 
 const validationFailTotal = new client.Counter({
   name: 'grpc_stream_validation_fail_total',
   help: 'Checks that failed payload validation, by rule (missing_field|mismatch|out_of_range|frozen|invalid_timestamp).',
-  labelNames: ['stream', 'method', 'addr', 'dc', 'rule'],
+  labelNames: ['stream', 'method', 'addr', 'dc', 'endpoint', 'rule'],
   registers: [register],
 });
 
 const dataAgeSeconds = new client.Gauge({
   name: 'grpc_stream_data_age_seconds',
   help: 'Largest age of the data in the frames of the last check (now minus the frame timestamp), in seconds, for streams with a freshness rule.',
-  labelNames: ['stream', 'method', 'addr', 'dc'],
+  labelNames: ['stream', 'method', 'addr', 'dc', 'endpoint'],
   registers: [register],
 });
 
 const probeSuccessRatio = new client.Gauge({
   name: 'grpc_stream_probe_success_ratio',
   help: 'Share of the probes of the last check that passed, 0 to 1, for streams with probesPerRun above 1.',
-  labelNames: ['stream', 'method', 'addr', 'dc'],
+  labelNames: ['stream', 'method', 'addr', 'dc', 'endpoint'],
   registers: [register],
 });
 
@@ -129,7 +133,7 @@ function possibleOutcomes(s) {
  * a scrape saw at 0. Adding 0 to a series that exists changes nothing, so a
  * config reload can call this again for a kept stream.
  *
- * @param {object} labels { stream, method, addr, dc }
+ * @param {object} labels { stream, method, addr, dc } (and endpoint)
  * @param {object} s stream config
  */
 function startStreamSeries(labels, s) {
@@ -259,7 +263,7 @@ function removeHoldSeries(labels) {
 const lastSuccess = new client.Gauge({
   name: 'grpc_stream_last_success_timestamp_seconds',
   help: 'Unix timestamp of the last successful check for this stream.',
-  labelNames: ['stream', 'method', 'addr', 'dc'],
+  labelNames: ['stream', 'method', 'addr', 'dc', 'endpoint'],
   registers: [register],
 });
 
@@ -287,7 +291,7 @@ const lastRun = new client.Gauge({
  * the last good value. The probe success ratio exists only for a check of
  * several probes.
  *
- * @param {object} labels { stream, method, addr, dc }
+ * @param {object} labels { stream, method, addr, dc } (and endpoint)
  * @param {object} out result of checkStream()
  */
 function recordCheck(labels, out) {
@@ -321,25 +325,39 @@ const STREAM_FAMILIES = [
 const STREAM_FAMILIES_EXTRA_LABEL = [checkTotal, errorTotal, validationFailTotal];
 
 /**
- * Remove every series of one stream, from every family (a config reload
- * dropped the stream or changed its labels).
+ * Remove the check series of one stream, or of one endpoint of it, from
+ * every check family: exactly the series with these labels, so the labels
+ * of a stream without `endpoint` leave its endpoint series alone and the
+ * other way round.
+ *
+ * @param {object} labels { stream, method, addr, dc } (and endpoint)
+ */
+async function removeCheckSeries(labels) {
+  for (const family of STREAM_FAMILIES) family.remove(labels);
+  for (const family of STREAM_FAMILIES_EXTRA_LABEL) {
+    for (const { labels: series } of (await family.get()).values) {
+      if (series.endpoint === labels.endpoint && Object.keys(labels).every((k) => series[k] === labels[k])) family.remove(series);
+    }
+  }
+}
+
+/**
+ * Remove every series of one stream, its hold series included, from every
+ * family (a config reload dropped the stream or changed its labels). The
+ * series of its endpoints go with removeCheckSeries per endpoint.
  *
  * @param {object} labels { stream, method, addr, dc }
  */
 async function removeStream(labels) {
   removeHoldSeries(labels);
-  for (const family of STREAM_FAMILIES) family.remove(labels);
-  for (const family of STREAM_FAMILIES_EXTRA_LABEL) {
-    for (const { labels: series } of (await family.get()).values) {
-      if (Object.keys(labels).every((k) => series[k] === labels[k])) family.remove(series);
-    }
-  }
+  await removeCheckSeries(labels);
 }
 
 module.exports = {
   register,
   recordCheck,
   removeStream,
+  removeCheckSeries,
   startStreamSeries,
   possibleOutcomes,
   up,

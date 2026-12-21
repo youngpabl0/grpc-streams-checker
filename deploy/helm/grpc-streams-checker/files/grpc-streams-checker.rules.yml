@@ -28,6 +28,8 @@ groups:
       # The failure every other probe misses: the stream is not serving
       # valid data (no frames, too few frames, a first frame or a gap over the
       # stream's limits, or payloads failed validation), on any of its probes.
+      # A stream with perEndpoint has one series per address (label
+      # endpoint), so one bad replica fires one alert that names it.
       # ------------------------------------------------------------------
       - alert: GrpcStreamDown
         expr: grpc_stream_up == 0
@@ -35,9 +37,9 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: 'gRPC stream {{ $labels.stream }} is not serving valid data'
+          summary: 'gRPC stream {{ $labels.stream }}{{ with $labels.endpoint }} at {{ . }}{{ end }} is not serving valid data'
           description: >-
-            Stream {{ $labels.stream }} on {{ $labels.addr }} ({{ $labels.dc }})
+            Stream {{ $labels.stream }} on {{ $labels.addr }}{{ with $labels.endpoint }} (endpoint {{ . }}){{ end }} ({{ $labels.dc }})
             failed its last checks for 2 minutes: no frames, fewer frames than
             required, a first frame or a gap over the stream's limits, or
             payload validation failures. Check
@@ -55,7 +57,7 @@ groups:
       # ------------------------------------------------------------------
       - alert: GrpcStreamFirstFrameSlow
         expr: >-
-          histogram_quantile(0.9, sum by (stream, method, addr, dc, le)
+          histogram_quantile(0.9, sum by (stream, method, addr, dc, endpoint, le)
           (rate(grpc_stream_first_frame_duration_seconds_bucket[5m]))) > 2
         for: 5m
         labels:
@@ -112,7 +114,7 @@ groups:
         annotations:
           summary: 'gRPC stream {{ $labels.stream }} is serving stale data'
           description: >-
-            Checks of {{ $labels.stream }} on {{ $labels.addr }} ({{ $labels.dc }})
+            Checks of {{ $labels.stream }} on {{ $labels.addr }}{{ with $labels.endpoint }} (endpoint {{ . }}){{ end }} ({{ $labels.dc }})
             keep finding frames older than the stream's freshness limit. The
             stream is open and the payloads are valid, but the data is not
             moving: usually a stuck cache or a frozen upstream feed. See
@@ -246,10 +248,12 @@ groups:
 
       # ------------------------------------------------------------------
       # A stream that reported 10 minutes ago is gone from metrics
-      # (renamed, dropped from config, or scrape broken).
+      # (renamed, dropped from config, or scrape broken). With perEndpoint
+      # an address that left DNS (a replica scaled down or replaced) is no
+      # stream gone: it fires only when no series of the stream is left.
       # ------------------------------------------------------------------
       - alert: GrpcStreamSeriesAbsent
-        expr: (grpc_stream_up offset 10m) unless grpc_stream_up
+        expr: (grpc_stream_up offset 10m) unless on (stream, method, addr, dc) grpc_stream_up
         labels:
           severity: info
         annotations:
@@ -274,57 +278,58 @@ groups:
       - record: grpc_stream:slo_error_budget:ratio
         expr: vector(1 - 0.99)
 
-      # Share of failed checks per stream (by stream, method, addr, dc) over
-      # the windows the burn-rate alerts use.
+      # Share of failed checks per stream (by stream, method, addr, dc, and
+      # endpoint for streams with perEndpoint) over the windows the burn-rate
+      # alerts use.
       - record: stream:grpc_stream_check_failures:ratio_rate5m
         expr: >-
           (
-            sum by (stream, method, addr, dc) (rate(grpc_stream_check_total{result!="ok"}[5m]))
-            or sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[5m])) * 0
+            sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total{result!="ok"}[5m]))
+            or sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total[5m])) * 0
           )
-          / (sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[5m])) > 0)
+          / (sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total[5m])) > 0)
       - record: stream:grpc_stream_check_failures:ratio_rate30m
         expr: >-
           (
-            sum by (stream, method, addr, dc) (rate(grpc_stream_check_total{result!="ok"}[30m]))
-            or sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[30m])) * 0
+            sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total{result!="ok"}[30m]))
+            or sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total[30m])) * 0
           )
-          / (sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[30m])) > 0)
+          / (sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total[30m])) > 0)
       - record: stream:grpc_stream_check_failures:ratio_rate1h
         expr: >-
           (
-            sum by (stream, method, addr, dc) (rate(grpc_stream_check_total{result!="ok"}[1h]))
-            or sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[1h])) * 0
+            sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total{result!="ok"}[1h]))
+            or sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total[1h])) * 0
           )
-          / (sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[1h])) > 0)
+          / (sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total[1h])) > 0)
       - record: stream:grpc_stream_check_failures:ratio_rate2h
         expr: >-
           (
-            sum by (stream, method, addr, dc) (rate(grpc_stream_check_total{result!="ok"}[2h]))
-            or sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[2h])) * 0
+            sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total{result!="ok"}[2h]))
+            or sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total[2h])) * 0
           )
-          / (sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[2h])) > 0)
+          / (sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total[2h])) > 0)
       - record: stream:grpc_stream_check_failures:ratio_rate6h
         expr: >-
           (
-            sum by (stream, method, addr, dc) (rate(grpc_stream_check_total{result!="ok"}[6h]))
-            or sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[6h])) * 0
+            sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total{result!="ok"}[6h]))
+            or sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total[6h])) * 0
           )
-          / (sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[6h])) > 0)
+          / (sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total[6h])) > 0)
       - record: stream:grpc_stream_check_failures:ratio_rate1d
         expr: >-
           (
-            sum by (stream, method, addr, dc) (rate(grpc_stream_check_total{result!="ok"}[1d]))
-            or sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[1d])) * 0
+            sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total{result!="ok"}[1d]))
+            or sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total[1d])) * 0
           )
-          / (sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[1d])) > 0)
+          / (sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total[1d])) > 0)
       - record: stream:grpc_stream_check_failures:ratio_rate3d
         expr: >-
           (
-            sum by (stream, method, addr, dc) (rate(grpc_stream_check_total{result!="ok"}[3d]))
-            or sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[3d])) * 0
+            sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total{result!="ok"}[3d]))
+            or sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total[3d])) * 0
           )
-          / (sum by (stream, method, addr, dc) (rate(grpc_stream_check_total[3d])) > 0)
+          / (sum by (stream, method, addr, dc, endpoint) (rate(grpc_stream_check_total[3d])) > 0)
 
       # Page: the budget burns 14.4 times too fast over 1h (2% of a 30-day
       # budget) or 6 times over 6h (5%), and the short window confirms that
@@ -343,14 +348,14 @@ groups:
               and stream:grpc_stream_check_failures:ratio_rate30m > 6 * scalar(grpc_stream:slo_error_budget:ratio)
             )
           )
-          unless on (stream, method, addr, dc) grpc_stream_up == 0
+          unless on (stream, method, addr, dc, endpoint) grpc_stream_up == 0
         labels:
           severity: critical
         annotations:
           summary: 'gRPC stream {{ $labels.stream }} is burning its error budget fast ({{ $value | humanizePercentage }} of checks failed)'
           description: >-
             {{ $value | humanizePercentage }} of the checks of
-            {{ $labels.stream }} on {{ $labels.addr }} ({{ $labels.dc }})
+            {{ $labels.stream }} on {{ $labels.addr }}{{ with $labels.endpoint }} (endpoint {{ . }}){{ end }} ({{ $labels.dc }})
             failed over the last hour or the last 6 hours, 14.4 or 6 times the
             error budget, and the failures go on. At this pace the 30-day
             budget is gone in about 2 or 5 days. The stream passes some checks
@@ -368,14 +373,14 @@ groups:
           (
             stream:grpc_stream_check_failures:ratio_rate1d > 3 * scalar(grpc_stream:slo_error_budget:ratio)
             and stream:grpc_stream_check_failures:ratio_rate2h > 3 * scalar(grpc_stream:slo_error_budget:ratio)
-            and sum by (stream, method, addr, dc) (increase(grpc_stream_check_total[1d]))
+            and sum by (stream, method, addr, dc, endpoint) (increase(grpc_stream_check_total[1d]))
               >= 1 / scalar(grpc_stream:slo_error_budget:ratio)
           )
           or
           (
             stream:grpc_stream_check_failures:ratio_rate3d > scalar(grpc_stream:slo_error_budget:ratio)
             and stream:grpc_stream_check_failures:ratio_rate6h > scalar(grpc_stream:slo_error_budget:ratio)
-            and sum by (stream, method, addr, dc) (increase(grpc_stream_check_total[3d]))
+            and sum by (stream, method, addr, dc, endpoint) (increase(grpc_stream_check_total[3d]))
               >= 1 / scalar(grpc_stream:slo_error_budget:ratio)
           )
         labels:
@@ -384,7 +389,7 @@ groups:
           summary: 'gRPC stream {{ $labels.stream }} is spending its error budget ({{ $value | humanizePercentage }} of checks failed)'
           description: >-
             {{ $value | humanizePercentage }} of the checks of
-            {{ $labels.stream }} on {{ $labels.addr }} ({{ $labels.dc }})
+            {{ $labels.stream }} on {{ $labels.addr }}{{ with $labels.endpoint }} (endpoint {{ . }}){{ end }} ({{ $labels.dc }})
             failed over the last day or the last 3 days, 3 or 1 times the error
             budget, and the last hours confirm it. The failures are too few or
             too spread out to page, but the 30-day budget runs out if this goes

@@ -34,3 +34,15 @@ test('the gap panel reads the seconds gauge with a 5 s threshold, as GrpcStreamS
     'grpc-streams-checker.rules.yml'), 'utf8');
   assert.match(rules, /expr: grpc_stream_max_inter_frame_gap_seconds > 5\n/);
 });
+
+test('per-stream panels keep the endpoints of a perEndpoint stream apart and name them in the legend', () => {
+  const targets = dashboard.panels.flatMap((p) => (p.targets || []).map((t) => ({ title: p.title, ...t })));
+  const perStream = targets.filter((t) => /\b(max|sum) by \(stream[,)]/.test(t.expr) && !/hold_/.test(t.expr) && !/\[\$__interval\]/.test(t.expr));
+  assert.ok(perStream.length >= 7, `${perStream.length} per-stream targets`);
+  for (const t of perStream) {
+    for (const by of t.expr.match(/by \(stream[^)]*\)/g)) assert.match(by, /\bendpoint\b/, t.title);
+    assert.match(t.legendFormat, /^\{\{stream\}\} \{\{endpoint\}\}/, t.title);
+  }
+  const alerts = dashboard.panels.find((p) => p.title === 'Firing alerts' && p.type === 'table');
+  assert.match(alerts.targets[0].expr, /by \(alertname, severity, stream, endpoint\)/);
+});

@@ -125,6 +125,18 @@
       "minFrames": 5,
       "expectedGapMs": 2000,
       "intervalSeconds": 30
+    },
+    {
+      "name": "pool_quotes",
+      "addr": "demo-pool:50051",
+      "perEndpoint": true,
+      "proto": "examples/price.proto",
+      "package": "example.v1",
+      "service": "PriceService",
+      "method": "PriceStream",
+      "request": { "symbol": "AVAXUSD" },
+      "expect": { "fields": ["symbol", "price", "ts"] },
+      "maxFirstFrameMs": 1000
     }
   ]
 }

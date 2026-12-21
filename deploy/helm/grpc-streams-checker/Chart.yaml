@@ -4,8 +4,8 @@ apiVersion: v2
 name: grpc-streams-checker
 description: Synthetic monitoring for gRPC streams, with Prometheus metrics and ready-made alert rules.
 type: application
-version: 0.10.0
-appVersion: "2.8.0"
+version: 0.11.0
+appVersion: "2.9.0"
 home: https://github.com/youngpabl0/grpc-streams-checker
 sources:
   - https://github.com/youngpabl0/grpc-streams-checker
@@ -27,17 +27,17 @@ annotations:
     - name: Source
       url: https://github.com/youngpabl0/grpc-streams-checker
     - name: Configuration
-      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.8.0/README.md#configuration
+      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.9.0/README.md#configuration
   artifacthub.io/changes: |
     - kind: added
-      description: Alert GrpcStreamHoldNotDelivering on the new gauge grpc_stream_hold_consecutive_failures, for a held subscription that never gets a frame
-    - kind: fixed
-      description: GrpcStreamErrorBudgetBurnSlow needs at least 100 checks (1 / budget) in its long window, so a checker started during an outage does not fire it at once
+      description: Per-stream perEndpoint checks every address of the target's host name on its own, with the label endpoint on the check metrics (for example a headless Service)
     - kind: changed
-      description: Runs application version 2.8.0, which ends checks with maxFirstFrameMs or maxGapMs when the limit runs out (see the CHANGELOG, "Upgrading")
+      description: Alert and recording rules group and match by endpoint too, so one bad replica fires one alert that names it; GrpcStreamSeriesAbsent stays quiet when only some endpoints of a stream are gone
+    - kind: changed
+      description: Runs application version 2.9.0
   artifacthub.io/images: |
     - name: grpc-streams-checker
-      image: ghcr.io/youngpabl0/grpc-streams-checker:2.8.0
+      image: ghcr.io/youngpabl0/grpc-streams-checker:2.9.0
       platforms:
         - linux/amd64
         - linux/arm64

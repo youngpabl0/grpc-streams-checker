@@ -5,6 +5,66 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-21
+
+### Added
+- Per-stream `"perEndpoint": true`: on every run the checker resolves the
+  host of `addr` to all its IPv4 and IPv6 addresses and checks each address
+  on its own connection, at the same time. One silent replica of N behind a
+  headless Kubernetes Service or a DNS name with several records now fails
+  on every run, where a check through the name, even with `probesPerRun`,
+  reached it only in some runs.
+- Label `endpoint` (`ip:port`, `[ip]:port` for IPv6) on the per-stream
+  check metrics of such streams, one series per address, and the field
+  `endpoint` in their check log lines. An address that leaves DNS loses its
+  series at the next run; a new one starts its counters at 0.
+- TLS and the HTTP/2 authority keep the host name when the checker
+  connects to an address, so certificates issued for the name and routing
+  by virtual host work as through the name.
+- A failed lookup is a failed check (result `error`, error `cannot resolve
+  <host>: <code>`) on the stream's series without `endpoint`; the series
+  of the known endpoints stay until a lookup succeeds.
+- Config errors (exit code 2): `perEndpoint` that is not a boolean, an
+  `addr` that is not `host:port` or `host` (a scheme such as `dns:///`),
+  `perEndpoint` with `"transport": "grpc-web"` (that client connects by
+  URL and cannot pin an address) or with `probesPerRun` above 1 (every
+  address is checked on every run already). `hold` stays on the name.
+- Demo stack: `pool_quotes` checks three replicas behind the name
+  `demo-pool`, one of them silent; `GrpcStreamDown` fires for that
+  endpoint alone.
+- README section "Every replica on its own (perEndpoint)": when it helps,
+  when it cannot (replicas behind one address: use `probesPerRun`), the
+  label and its cardinality, a headless Service example, DNS failures.
+
+### Changed
+- Alert and recording rules group and match by `endpoint` as well
+  (`GrpcStreamFirstFrameSlow`, the error budget recording rules,
+  `GrpcStreamErrorBudgetBurnFast` and `GrpcStreamErrorBudgetBurnSlow`), so
+  one bad endpoint fires one alert with its `endpoint` label and has an
+  error budget of its own. `GrpcStreamDown`, `GrpcStreamDataStale` and the
+  burn rate alerts name the endpoint in their annotations when there is
+  one.
+- `GrpcStreamSeriesAbsent` fires only when no series of the stream is
+  left (`unless on (stream, method, addr, dc)`), so an endpoint that leaves
+  DNS, such as a pod replaced by a rollout, is no alert.
+- Dashboard: the per-stream panels and the firing alerts table group by
+  `endpoint` too and show it next to the stream name.
+- Helm chart 0.11.0 with appVersion 2.9.0.
+
+### Upgrading
+- Nothing changes for streams without `perEndpoint`: their series carry
+  no `endpoint` label, exactly as before. Prometheus treats a missing label
+  and an empty one alike, so `{endpoint=""}` selects these series,
+  `by (..., endpoint)` keeps one row per stream, and the shipped alerts
+  fire with the same labels and annotations as in 2.8.0.
+- Rules or recording rules of your own that aggregate the check metrics
+  `by (stream, method, addr, dc)` merge the endpoints of a `perEndpoint`
+  stream into one row; add `endpoint` where you want one per replica.
+- A copy of the rules file of your own: take the new one, or the rows of a
+  `perEndpoint` stream merge as above.
+
+No metric was renamed or removed and no port changed.
+
 ## [2.8.0] - 2026-12-21
 
 ### Added

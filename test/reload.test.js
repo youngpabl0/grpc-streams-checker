@@ -331,3 +331,37 @@ test('holds: --only narrows the holds like the checks', (t) => {
   t.after(() => { runner.stop(); mock.restoreAll(); mock.timers.reset(); });
   assert.deepEqual(started, ['b']);
 });
+
+test('perEndpoint over reloads: a removed stream loses its endpoint series, turning it off or on swaps the kind of series, holds stay', async (t) => {
+  mock.timers.enable({ apis: ['setInterval'] });
+  const dc = 'reload-endpoints';
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-reload-')), 'streams.json');
+  const write = (streams) => fs.writeFileSync(file, JSON.stringify({ addr: 'pool:1', dc, streams }));
+  const pool = (name, perEndpoint = true) => ({ ...stream(name), perEndpoint, hold: { maxSilenceSeconds: 10 } });
+  mock.method(checker, 'checkStream', async () => result);
+  mock.method(checker, 'resolveEndpoints', async () => ['10.0.0.1:1', '10.0.0.2:1']);
+  mock.method(hold, 'startHold', () => () => {});
+  write([pool('p'), pool('q'), stream('plain')]);
+  const runner = runStreams(loadConfig(file), null);
+  t.after(() => { runner.stop(); mock.restoreAll(); mock.timers.reset(); });
+  await flush();
+
+  // the endpoints of one stream in the check families, "" for its series without endpoint
+  const kinds = async (name) => [...new Set((await exported(dc))
+    .filter((l) => /^grpc_stream_(up|check_total|frames_total)\{/.test(l) && l.includes(`stream="${name}"`))
+    .map((l) => (l.match(/endpoint="([^"]+)"/) || [null, ''])[1]))].sort();
+  const holdSeries = async (name) => (await exported(dc)).some((l) => l.startsWith('grpc_stream_hold_frames_total{') && l.includes(`stream="${name}"`));
+  assert.deepEqual(await kinds('p'), ['10.0.0.1:1', '10.0.0.2:1']);
+  assert.deepEqual(await kinds('plain'), ['']);
+  assert.ok(await holdSeries('p'), 'the hold of a perEndpoint stream keeps its series without endpoint');
+
+  // p removed, q turned off, plain turned on
+  write([pool('q', false), { ...stream('plain'), perEndpoint: true }]);
+  assert.equal(await runner.reload(file), true);
+  await flush();
+  assert.deepEqual(await kinds('p'), [], 'p removed with every endpoint');
+  assert.equal(await holdSeries('p'), false);
+  assert.deepEqual(await kinds('q'), [''], 'q is checked through the name again');
+  assert.ok(await holdSeries('q'), 'q kept its hold series');
+  assert.deepEqual(await kinds('plain'), ['10.0.0.1:1', '10.0.0.2:1'], 'plain lost its series without endpoint');
+});

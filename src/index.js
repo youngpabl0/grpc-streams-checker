@@ -39,18 +39,8 @@ const callOpts = (cfg, s) => ({
 /** Log every warning of a loaded config (settings that load but cannot work as meant). */
 const logWarnings = (cfg) => cfg.warnings.forEach((warning) => logger.warn({ warning }, 'config warning'));
 
-/**
- * One check of one stream: record its metrics and log the outcome.
- * `live()` turns false when a config reload has stopped this stream's
- * schedule; a check still in flight then records nothing, so a removed
- * stream's series do not come back.
- */
-async function checkOnce(cfg, s, live = () => true) {
-  const labels = labelsOf(cfg, s);
-  const started = Date.now();
-  const out = await checker.checkStream(s, callOpts(cfg, s));
-
-  if (!live()) return out;
+/** Record the metrics of one check and log its outcome. */
+function report(cfg, labels, out, started) {
   metrics.recordCheck(labels, out);
 
   // One line per completed check with the same fields every time (null when
@@ -73,6 +63,62 @@ async function checkOnce(cfg, s, live = () => true) {
   else logger.warn(line, 'stream check failed');
 
   metrics.lastRun.set({ addr: cfg.addr, dc: cfg.dc }, Math.floor(Date.now() / 1000));
+}
+
+/**
+ * One check of one stream: record its metrics and log the outcome.
+ * `live()` turns false when a config reload has stopped this stream's
+ * schedule; a check still in flight then records nothing, so a removed
+ * stream's series do not come back.
+ *
+ * A stream with `perEndpoint` resolves its host on every run and checks each
+ * address at once, each on its own connection, with its own series (label
+ * `endpoint`) and log line. `endpoints` holds the endpoints that have series
+ * ("" for the stream's own series, used by a failed lookup); the series of an
+ * address no longer resolved are removed, new ones start at 0. A failed
+ * lookup is a failed check (result error) on the stream's own series and
+ * leaves the series of the known endpoints alone. Resolves to the outcome of
+ * the stream: the first failed endpoint's, its error prefixed with the
+ * endpoint, or an ok one.
+ */
+async function checkOnce(cfg, s, live = () => true, endpoints = new Set()) {
+  const labels = labelsOf(cfg, s);
+  const started = Date.now();
+  if (!s.perEndpoint) {
+    const out = await checker.checkStream(s, callOpts(cfg, s));
+    if (live()) report(cfg, labels, out, started);
+    return out;
+  }
+
+  let found;
+  try {
+    found = await checker.resolveEndpoints(s.addr || cfg.addr);
+  } catch (err) {
+    const out = {
+      result: 'error', firstFrameMs: 0, maxGapMs: 0, frames: 0, code: null, error: err.message, failedRule: null, dataAgeSeconds: null,
+    };
+    if (!live()) return out;
+    if (!endpoints.has('')) metrics.startStreamSeries(labels, s);
+    endpoints.add('');
+    report(cfg, labels, out, started);
+    return out;
+  }
+  const at = (endpoint) => ({ ...labels, endpoint });
+  for (const e of found) {
+    if (!live() || endpoints.has(e)) continue;
+    metrics.startStreamSeries(at(e), s);
+    endpoints.add(e);
+  }
+  const outs = await Promise.all(found.map((endpoint) => checker.checkStream(s, { ...callOpts(cfg, s), endpoint })));
+  const failed = outs.findIndex((o) => o.result !== 'ok');
+  const out = failed < 0 ? outs[0] : { ...outs[failed], error: `${found[failed]}: ${outs[failed].error}` };
+  if (!live()) return out;
+  outs.forEach((o, i) => report(cfg, at(found[i]), o, started));
+  for (const e of [...endpoints]) {
+    if (found.includes(e)) continue;
+    endpoints.delete(e);
+    await metrics.removeCheckSeries(e ? at(e) : labels);
+  }
   return out;
 }
 
@@ -179,6 +225,11 @@ function runStreams(cfg, only) {
   const key = (l) => JSON.stringify([l.stream, l.method, l.addr, l.dc]);
   const states = webhook.stateTracker();
   const holds = new Map(); // series key -> { sig, labels, stop }
+  const endpoints = new Map(); // series key -> endpoints with series (perEndpoint streams)
+  const endpointsOf = (k) => {
+    if (!endpoints.has(k)) endpoints.set(k, new Set());
+    return endpoints.get(k);
+  };
 
   const syncHolds = (c, streams) => {
     const wanted = new Map();
@@ -199,9 +250,9 @@ function runStreams(cfg, only) {
   // A state change goes to the webhook, if one is set, without waiting for it:
   // a slow or failing receiver never delays a check or its schedule.
   const check = (c) => async (s, live) => {
-    const out = await checkOnce(c, s, live);
-    if (!live()) return out;
     const labels = labelsOf(c, s);
+    const out = await checkOnce(c, s, live, endpointsOf(key(labels)));
+    if (!live()) return out;
     const change = states.update(key(labels), out.result);
     if (change && c.webhook) {
       webhook.notify(c.webhook, {
@@ -214,7 +265,7 @@ function runStreams(cfg, only) {
 
   const schedule = (c) => {
     const streams = c.streams.filter((s) => !only || only.has(s.name));
-    for (const s of streams) metrics.startStreamSeries(labelsOf(c, s), s);
+    for (const s of streams) if (!s.perEndpoint) metrics.startStreamSeries(labelsOf(c, s), s);
     current = { cfg: c, streams, stop: scheduleStreams(streams, c.intervalSeconds, check(c)) };
     syncHolds(c, streams);
   };
@@ -234,12 +285,22 @@ function runStreams(cfg, only) {
     checker.clearCaches();
     schedule(next);
 
-    const kept = new Set(current.streams.map((s) => key(labelsOf(next, s))));
+    // A stream that keeps its labels but turns perEndpoint on or off loses the
+    // series of the other kind; a removed one loses both.
+    const kept = new Map(current.streams.map((s) => [key(labelsOf(next, s)), s]));
     for (const s of old.streams) {
       const labels = labelsOf(old.cfg, s);
-      if (!kept.has(key(labels))) {
-        states.drop(key(labels));
+      const k = key(labels);
+      const now = kept.get(k);
+      if (!now) {
+        states.drop(k);
         await metrics.removeStream(labels);
+      } else if (!s.perEndpoint && now.perEndpoint) {
+        await metrics.removeCheckSeries(labels);
+      }
+      if (s.perEndpoint && !(now && now.perEndpoint)) {
+        for (const e of endpoints.get(k) || []) if (e) await metrics.removeCheckSeries({ ...labels, endpoint: e });
+        endpoints.delete(k);
       }
     }
     if (old.cfg.addr !== next.addr || old.cfg.dc !== next.dc) metrics.lastRun.remove({ addr: old.cfg.addr, dc: old.cfg.dc });
@@ -361,4 +422,6 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { scheduleStreams, runStreams, watchConfig };
+module.exports = {
+  checkOnce, scheduleStreams, runStreams, watchConfig,
+};

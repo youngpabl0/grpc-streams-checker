@@ -833,3 +833,165 @@ tests:
       - eval_time: 31m
         alertname: GrpcStreamErrorBudgetBurnFast
         exp_alerts: []
+
+  # perEndpoint: stream "pool" has three endpoints, one series each.
+  # 10.0.0.3 fails every check from 5m on, the other two pass. GrpcStreamDown
+  # fires once, for that endpoint, and names it; the fast burn alert stays
+  # quiet because that endpoint is down (GrpcStreamDown covers it) and the
+  # other two never fail. 10.0.0.2 leaves DNS at 20m (its series end):
+  # GrpcStreamSeriesAbsent stays quiet while the stream has series left.
+  - interval: 30s
+    input_series:
+      - series: 'grpc_stream_up{stream="pool", method="PriceStream", addr="pool:50051", dc="dev", endpoint="10.0.0.1:50051"}'
+        values: '1x80'
+      - series: 'grpc_stream_up{stream="pool", method="PriceStream", addr="pool:50051", dc="dev", endpoint="10.0.0.2:50051"}'
+        values: '1x40'
+      - series: 'grpc_stream_up{stream="pool", method="PriceStream", addr="pool:50051", dc="dev", endpoint="10.0.0.3:50051"}'
+        values: '1x9 0x70'
+      - series: 'grpc_stream_check_total{stream="pool", method="PriceStream", addr="pool:50051", dc="dev", endpoint="10.0.0.1:50051", result="ok"}'
+        values: '0+1x80'
+      - series: 'grpc_stream_check_total{stream="pool", method="PriceStream", addr="pool:50051", dc="dev", endpoint="10.0.0.2:50051", result="ok"}'
+        values: '0+1x40'
+      - series: 'grpc_stream_check_total{stream="pool", method="PriceStream", addr="pool:50051", dc="dev", endpoint="10.0.0.3:50051", result="ok"}'
+        values: '0+1x9 9x70'
+      - series: 'grpc_stream_check_total{stream="pool", method="PriceStream", addr="pool:50051", dc="dev", endpoint="10.0.0.3:50051", result="slow_first_frame"}'
+        values: '0x9 1+1x70'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GrpcStreamDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: GrpcStreamDown
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamDown
+              severity: critical
+              stream: pool
+              method: PriceStream
+              addr: pool:50051
+              dc: dev
+              endpoint: 10.0.0.3:50051
+            exp_annotations:
+              summary: 'gRPC stream pool at 10.0.0.3:50051 is not serving valid data'
+              description: >-
+                Stream pool on pool:50051 (endpoint 10.0.0.3:50051) (dev) failed
+                its last checks for 2 minutes: no frames, fewer frames than
+                required, a first frame or a gap over the stream's limits, or
+                payload validation failures. Check
+                grpc_stream_check_total{stream="pool"} by result for the exact
+                failure mode. With probesPerRun above 1 a check fails when any of
+                its probes fails; grpc_stream_probe_success_ratio{stream="pool"}
+                between 0 and 1 means some replicas behind the balancer answer
+                and some do not.
+      - eval_time: 15m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: GrpcStreamSeriesAbsent
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: GrpcStreamDown
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamDown
+              severity: critical
+              stream: pool
+              method: PriceStream
+              addr: pool:50051
+              dc: dev
+              endpoint: 10.0.0.3:50051
+            exp_annotations:
+              summary: 'gRPC stream pool at 10.0.0.3:50051 is not serving valid data'
+              description: >-
+                Stream pool on pool:50051 (endpoint 10.0.0.3:50051) (dev) failed
+                its last checks for 2 minutes: no frames, fewer frames than
+                required, a first frame or a gap over the stream's limits, or
+                payload validation failures. Check
+                grpc_stream_check_total{stream="pool"} by result for the exact
+                failure mode. With probesPerRun above 1 a check fails when any of
+                its probes fails; grpc_stream_probe_success_ratio{stream="pool"}
+                between 0 and 1 means some replicas behind the balancer answer
+                and some do not.
+
+  # perEndpoint, error budget: "spread" has three endpoints; 10.0.1.2
+  # fails every other check for 20 minutes and its last check passes. The
+  # fast burn alert pages for that endpoint alone: summed over the three
+  # endpoints the share would be a third as large.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_up{stream="spread", method="PriceStream", addr="spread:1", dc="dev", endpoint="10.0.1.1:1"}'
+        values: '1x60'
+      - series: 'grpc_stream_up{stream="spread", method="PriceStream", addr="spread:1", dc="dev", endpoint="10.0.1.2:1"}'
+        values: '1x60'
+      - series: 'grpc_stream_up{stream="spread", method="PriceStream", addr="spread:1", dc="dev", endpoint="10.0.1.3:1"}'
+        values: '1x60'
+      - series: 'grpc_stream_check_total{stream="spread", method="PriceStream", addr="spread:1", dc="dev", endpoint="10.0.1.1:1", result="ok"}'
+        values: '0+2x60'
+      - series: 'grpc_stream_check_total{stream="spread", method="PriceStream", addr="spread:1", dc="dev", endpoint="10.0.1.2:1", result="ok"}'
+        values: '0+1x60'
+      - series: 'grpc_stream_check_total{stream="spread", method="PriceStream", addr="spread:1", dc="dev", endpoint="10.0.1.2:1", result="timeout"}'
+        values: '0+1x20 20x40'
+      - series: 'grpc_stream_check_total{stream="spread", method="PriceStream", addr="spread:1", dc="dev", endpoint="10.0.1.3:1", result="ok"}'
+        values: '0+2x60'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamErrorBudgetBurnFast
+              severity: critical
+              stream: spread
+              method: PriceStream
+              addr: spread:1
+              dc: dev
+              endpoint: 10.0.1.2:1
+            exp_annotations:
+              summary: 'gRPC stream spread is burning its error budget fast (50% of checks failed)'
+              description: >-
+                50% of the checks of spread on spread:1 (endpoint 10.0.1.2:1)
+                (dev) failed over the last hour or the last 6 hours, 14.4 or 6
+                times the error budget, and the failures go on. At this pace the
+                30-day budget is gone in about 2 or 5 days. The stream passes
+                some checks and fails others: look at
+                grpc_stream_check_total{stream="spread"} by result.
+
+  # perEndpoint: the whole stream "retired" leaves the config at 10m, its
+  # two endpoint series end. Then GrpcStreamSeriesAbsent fires for each.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_up{stream="retired", method="PriceStream", addr="r:1", dc="dev", endpoint="10.0.2.1:1"}'
+        values: '1x10'
+      - series: 'grpc_stream_up{stream="retired", method="PriceStream", addr="r:1", dc="dev", endpoint="10.0.2.2:1"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: GrpcStreamSeriesAbsent
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamSeriesAbsent
+              severity: info
+              stream: retired
+              method: PriceStream
+              addr: r:1
+              dc: dev
+              endpoint: 10.0.2.1:1
+            exp_annotations:
+              summary: 'gRPC stream series disappeared: retired'
+              description: >-
+                Stream retired (dev) reported 10 minutes ago and has no series
+                now; verify that a config rename or removal did not silently
+                drop it from monitoring.
+          - exp_labels:
+              alertname: GrpcStreamSeriesAbsent
+              severity: info
+              stream: retired
+              method: PriceStream
+              addr: r:1
+              dc: dev
+              endpoint: 10.0.2.2:1
+            exp_annotations:
+              summary: 'gRPC stream series disappeared: retired'
+              description: >-
+                Stream retired (dev) reported 10 minutes ago and has no series
+                now; verify that a config rename or removal did not silently
+                drop it from monitoring.

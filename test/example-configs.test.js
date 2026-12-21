@@ -38,6 +38,8 @@ test('deploy/docker-compose/streams.demo.json loads and validates, with no confi
   assert.deepEqual(cfg.warnings, []);
   const quiet = cfg.streams.find((s) => s.name === 'quiet_quotes');
   assert.deepEqual([quiet.maxGapMs, quiet.maxFirstFrameMs, quiet.timeoutMs], [3000, 5000, 18000]);
+  const pool = cfg.streams.find((s) => s.name === 'pool_quotes');
+  assert.deepEqual([pool.addr, pool.perEndpoint], ['demo-pool:50051', true]);
 });
 
 function freePort() {

@@ -9,6 +9,7 @@ const path = require('path');
 const { URL } = require('node:url');
 const { UNITS } = require('./freshness');
 const { expandEnv } = require('./auth');
+const { splitTarget } = require('./checker');
 
 // `proto` is required unless the stream resolves its schema through server reflection.
 const REQUIRED_STREAM_FIELDS = ['name', 'package', 'service', 'method'];
@@ -243,6 +244,21 @@ function loadConfig(configPath, env = process.env) {
         if (s[key] !== undefined) problems.push(`${tag}: "hold" needs a server-streaming method and cannot be used with "${key}"`);
       }
       if (s.transport === 'grpc-web') problems.push(`${tag}: "hold" needs native gRPC and cannot be used with "transport": "grpc-web"`);
+    }
+    // perEndpoint: check every address of the stream's host on its own, one series per address.
+    if (s.perEndpoint !== undefined && typeof s.perEndpoint !== 'boolean') {
+      problems.push(`${tag}: "perEndpoint" must be true or false`);
+    } else if (s.perEndpoint) {
+      const target = s.addr || cfg.addr;
+      if (target && !splitTarget(target)) {
+        problems.push(`${tag}: "perEndpoint" needs "addr" as host:port (a DNS name or an IP address, no scheme such as dns:/// or unix:), got ${JSON.stringify(target)}`);
+      }
+      if (s.transport === 'grpc-web') {
+        problems.push(`${tag}: "perEndpoint" cannot be used with "transport": "grpc-web": the grpc-web client connects by URL and cannot pin one address while keeping the host name for TLS and the Host header`);
+      }
+      if (typeof s.probesPerRun === 'number' && s.probesPerRun > 1) {
+        problems.push(`${tag}: "perEndpoint" cannot be used with "probesPerRun" above 1: it already reaches every address on every run; "probesPerRun" is for replicas hidden behind one address`);
+      }
     }
     if (!s.reflection && !s.proto) {
       problems.push(`${tag}: missing required field "proto" (or set "reflection": true to load the schema from the server)`);

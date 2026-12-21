@@ -93,6 +93,32 @@ services:
     <<: *demo-server
     command: ["node", "examples/demo-server.js", "--slow=2000"]
 
+  # Three replicas behind one DNS name, demo-pool (a network alias shared by
+  # three services, like a headless Kubernetes Service): two healthy, one
+  # silent. pool_quotes has "perEndpoint": true and checks each address on
+  # its own: two endpoint series pass, the silent one's fails with
+  # slow_first_frame and fires GrpcStreamDown for that endpoint alone.
+  demo-pool-1:
+    <<: *demo-server
+    command: ["node", "examples/demo-server.js", "--jitter=300"]
+    networks:
+      default:
+        aliases: [demo-pool]
+
+  demo-pool-2:
+    <<: *demo-server
+    command: ["node", "examples/demo-server.js", "--jitter=300"]
+    networks:
+      default:
+        aliases: [demo-pool]
+
+  demo-pool-silent:
+    <<: *demo-server
+    command: ["node", "examples/demo-server.js", "--silent"]
+    networks:
+      default:
+        aliases: [demo-pool]
+
   # grpc-web over HTTP/1.1 on :8080 (Envoy grpc_web filter), native gRPC to
   # demo-healthy: the path a browser client takes (btc_quotes_web).
   envoy:
@@ -126,6 +152,9 @@ services:
       - demo-stale
       - demo-stalling
       - demo-quiet
+      - demo-pool-1
+      - demo-pool-2
+      - demo-pool-silent
       - envoy
 
   prometheus:

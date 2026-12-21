@@ -114,7 +114,7 @@ docker compose up --build
 | Prometheus, alert rules | <http://localhost:9090/alerts> |
 | Checker metrics | <http://localhost:4777/metrics> |
 
-The stack checks eleven streams: four healthy (`btc_quotes` and `eth_quotes`, the bidirectional
+The stack checks twelve streams: four healthy (`btc_quotes` and `eth_quotes`, the bidirectional
 `btc_watch`, and `btc_quotes_web` over grpc-web through Envoy), one quiet but healthy
 (`quiet_quotes`: a frame every 2 seconds, configured with [`expectedGapMs`](#timing-and-content-assertions)
 alone), one slow (`slow_quotes`: big
@@ -125,6 +125,9 @@ after 1 second, from `"maxFirstFrameMs": 1000`; its held subscription never gets
 keeps re-sending one cached, ever older tick (`stale_quotes`: `stale` under a 10-second freshness
 rule), and one flaky server (`flaky_quotes`, three probes per run) that cycles through normal, slow,
 broken, silent and `UNAVAILABLE` every 3 minutes, so failures and recoveries show up on the graphs.
+`pool_quotes` checks three replicas behind one name, `demo-pool`, with
+[`perEndpoint`](#every-replica-on-its-own-perendpoint): two pass, the silent one fails every run and
+fires `GrpcStreamDown` for its `endpoint` alone.
 Two more streams also hold a subscription open ([`hold`](#long-lived-subscription-hold)): `stalling_quotes`, whose server
 sends frames for 20 seconds and then keeps every stream open and silent, so each check passes while
 the held stream is reset by `silence` about every 26 seconds and `GrpcStreamHoldResetting` fires
@@ -182,6 +185,7 @@ the variable at the top).
       // "expectedGapMs": 2000,            // normal time between frames: derives the three above
       "intervalSeconds": 300,              // per-stream override: check this stream every 5 minutes
       // "probesPerRun": 3,                // calls per run at once, each on its own connection (1 to 100)
+      // "perEndpoint": true,              // check every address of the addr's host name on its own
       // "hold": { "maxSilenceSeconds": 10 }, // also keep one subscription open, see "Long-lived subscription"
       "addr": "other-host:443",            // per-stream override
       "tls": true,                         // per-stream override
@@ -389,6 +393,68 @@ may never fire. With `probesPerRun` one run makes that many calls of the stream 
   does, once per probe.
 - The probes still see the service from where the checker runs: one network path, one zone, one
   balancer in front. Replicas that this balancer does not route to stay unchecked.
+- Where the replicas have addresses of their own, a headless Kubernetes Service or a DNS name with
+  several A or AAAA records, [`perEndpoint`](#every-replica-on-its-own-perendpoint) checks each of
+  them on every run instead of hoping that the probes reach it.
+
+### Every replica on its own (perEndpoint)
+
+When one name resolves to the address of every replica, the checker can check each address itself:
+
+```json
+{ "name": "price_stream", "addr": "price-headless.prod.svc.cluster.local:50051", "perEndpoint": true }
+```
+
+- On every run the checker resolves the host of `addr` (the stream's or the global one) to all its
+  IPv4 and IPv6 addresses, with the same lookup as gRPC itself (`dns.lookup`, so `/etc/hosts` and
+  the search domains count), and checks every address at once, each on its own connection. A
+  silent replica of N fails on every run, not in one run of N.
+- Every address gets its own series: the per-stream check metrics (`grpc_stream_up`,
+  `grpc_stream_check_total` and the others of the [check](#metrics), not the hold metrics) carry
+  the label `endpoint`, `ip:port` (`[ip]:port` for IPv6), and every check writes its own log line
+  with `endpoint`. Streams without `perEndpoint` have no `endpoint` label, as before.
+- TLS and the HTTP/2 authority still use the host name: the checker connects to the address and
+  names the host in TLS (server name and certificate check, `grpc.ssl_target_name_override`) and
+  in `:authority` (`grpc.default_authority`), so a certificate issued for the name and a proxy or
+  server that routes by virtual host work as they do through the name.
+- An address that leaves DNS (a pod scaled down or replaced) loses its series at the next run; a
+  new one starts with its counters at 0. `GrpcStreamDown` and the other alerts fire per
+  endpoint and name it; `GrpcStreamSeriesAbsent` stays quiet while the stream has series left, so
+  a rolling deploy that replaces every pod IP is no alert.
+- A failed lookup (the name is gone, DNS is down) is a failed check of the stream: result `error`
+  with the error `cannot resolve <host>: <code>` (for example `ENOTFOUND`), recorded on the
+  stream's series without `endpoint`. The series of the known endpoints stay as they were until a
+  lookup succeeds again, which removes that series. If the lookup keeps failing,
+  `GrpcStreamDown` fires for the stream without an endpoint.
+- The outcome of the run for `--once` and the state webhook is the stream's: failing if any
+  endpoint failed, with the error of the first failed one prefixed by its address.
+- When it cannot help: replicas hidden behind one address (a Kubernetes ClusterIP Service, a load
+  balancer, a proxy) give one endpoint. Use [`probesPerRun`](#several-probes-per-run) there.
+- Cardinality: every per-stream series exists once per address, so the series of the stream times
+  the number of replicas. A rollout that replaces the pods replaces the series too.
+- Cost: every run opens one stream per address at once.
+- Kubernetes: a headless Service (`clusterIP: None`) with the pods' port gives one A record per
+  ready pod:
+
+  ```yaml
+  apiVersion: v1
+  kind: Service
+  metadata: { name: price-headless, namespace: prod }
+  spec:
+    clusterIP: None
+    selector: { app: price }
+    ports: [{ name: grpc, port: 50051 }]
+  ```
+
+  with `"addr": "price-headless.prod.svc.cluster.local:50051"` in the stream. Pods that are not
+  ready are left out of the records, so the checker sees the replicas that clients are sent to.
+- Limits, as config errors (exit code 2): `perEndpoint` must be `true` or `false`; `addr` must be
+  `host:port` or `host` (a name or an IP address, no scheme such as `dns:///` or `unix:`);
+  `"transport": "grpc-web"` cannot be used with it, because the grpc-web client connects by URL and
+  cannot pin one address while keeping the host name for TLS and the `Host` header; neither can
+  `probesPerRun` above 1, since every address is checked on every run already. A stream with
+  [`hold`](#long-lived-subscription-hold) keeps one subscription through the name, and its hold
+  metrics have no `endpoint`.
 
 ### Long-lived subscription (hold)
 
@@ -501,8 +567,9 @@ follows symlinks, so a file replaced by rename and a Kubernetes ConfigMap update
   interval. Cached `.proto` files and reflection descriptors are dropped, so changed schemas take
   effect. After a change to a `.proto` file alone, send `SIGHUP`.
 - The series of a stream that is gone, or whose `stream`, `method`, `addr` or `dc` label changed,
-  are removed from every metric, so `/metrics` does not keep them. A check that was running for
-  such a stream records nothing.
+  are removed from every metric, so `/metrics` does not keep them, its endpoint series too. A
+  stream that turns `perEndpoint` on loses its series without `endpoint`; one that turns it off
+  loses its endpoint series. A check that was running for such a stream records nothing.
 - Environment variables (`PORT`, `ADDR`, `DC` and the other overrides) and the `--only` flag are
   read at startup; changing them needs a restart. `--once` does not watch the file.
 
@@ -516,6 +583,7 @@ same fields, `null` where the check measured nothing:
 | Field | Meaning |
 |---|---|
 | `stream`, `method`, `addr`, `dc` | the metric labels of the stream |
+| `endpoint` | the address checked, `ip:port`, only for streams with [`perEndpoint`](#every-replica-on-its-own-perendpoint) |
 | `result` | `ok`/`timeout`/`insufficient_frames`/`slow_first_frame`/`frame_gap`/`validation_failed`/`stale`/`error` |
 | `code` | gRPC status code of a failed call (`UNAVAILABLE`, ...) |
 | `frames` | frames received |
@@ -701,7 +769,8 @@ automatically; you only need `protoIncludeDirs` for *your* shared imports.
 
 Served at `:4777/metrics` (`/healthz` for liveness; `/` is a small page that links both). Labels on
 every per-stream metric: `stream`, `method` (the RPC method, which powers per-method dashboards),
-`addr`, `dc`. Durations and ages are in seconds, except the deprecated
+`addr`, `dc`; the check metrics of a stream with [`perEndpoint`](#every-replica-on-its-own-perendpoint)
+also carry `endpoint`, one series per address. Durations and ages are in seconds, except the deprecated
 `grpc_stream_max_inter_frame_ms`, which is in milliseconds; timestamps are Unix seconds. The
 Node.js client also exports the standard `process_*` and `nodejs_*` metrics of the checker process.
 
@@ -782,7 +851,10 @@ fail the check itself, as soon as the limit runs out, so `GrpcStreamDown` and th
 alerts react to a slow first frame or a gap on that stream; `GrpcStreamFirstFrameSlow` and `GrpcStreamStuttering` keep one global
 threshold for all streams. A stream with [`probesPerRun`](#several-probes-per-run) fails a check when
 any probe fails; if `GrpcStreamDown` fires while `grpc_stream_probe_success_ratio` of that stream is
-between 0 and 1, some replicas behind the balancer answer and some do not.
+between 0 and 1, some replicas behind the balancer answer and some do not. For a stream with
+[`perEndpoint`](#every-replica-on-its-own-perendpoint) every rule that groups or matches by stream
+also groups by `endpoint`: one bad replica fires one `GrpcStreamDown` with its `endpoint` label,
+named in the summary, and its error budget is its own.
 
 `GrpcStreamHoldResetting` (warning) watches streams with [`hold`](#long-lived-subscription-hold):
 `sum by (stream, method, addr, dc) (increase(grpc_stream_hold_resets_total[30m])) >= 3`. One reset,
@@ -831,7 +903,8 @@ backoff (1, 2, 4 s) reaches 3 within seconds. The periodic check of the same str
 
 The SLI is the share of a stream's completed checks whose `result` is not `ok`, from
 `grpc_stream_check_total`. Recording rules `stream:grpc_stream_check_failures:ratio_rate<window>`
-keep it per stream (by `stream`, `method`, `addr`, `dc`) for the windows 5m, 30m, 1h, 2h, 6h, 1d and
+keep it per stream (by `stream`, `method`, `addr`, `dc`, and `endpoint` for streams with
+`perEndpoint`) for the windows 5m, 30m, 1h, 2h, 6h, 1d and
 3d. A window in which a stream had no completed check gives no ratio, so it neither alerts nor
 yields NaN; a stream that never failed gets a ratio of 0.
 
@@ -965,7 +1038,7 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
 
 Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
 and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.10.0 -f my-values.yaml`.
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.11.0 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.

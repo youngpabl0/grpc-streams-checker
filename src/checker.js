@@ -5,6 +5,7 @@
 'use strict';
 
 const path = require('path');
+const dns = require('node:dns').promises;
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 const { buildMetadata } = require('./auth');
@@ -71,6 +72,35 @@ function streamContext(streamDef, opts) {
   return { target, useTls, creds, opts };
 }
 
+/**
+ * Host and port of a target "host:port", "[ipv6]:port" or "host" (port 443,
+ * as grpc-js assumes), or null for other forms (a scheme such as dns:///,
+ * unix:, ipv4:).
+ */
+function splitTarget(target) {
+  const m = /^(?:\[([^\]\s]+)\]|([^\s:/[\]]+))(?::(\d{1,5}))?$/.exec(String(target));
+  return m ? { host: m[1] || m[2], port: m[3] || '443' } : null;
+}
+
+/**
+ * Every address of the target's host, IPv4 and IPv6, as sorted, unique
+ * "ip:port" ("[ip]:port" for IPv6) strings. The lookup is the one grpc-js
+ * makes for the name (dns.lookup, all addresses), so /etc/hosts and search
+ * domains count. Rejects with "cannot resolve <host>: <code>".
+ */
+async function resolveEndpoints(target) {
+  const { host, port } = splitTarget(target);
+  let found;
+  try {
+    found = await dns.lookup(host, { all: true });
+  } catch (err) {
+    throw new Error(`cannot resolve ${host}: ${err.code || err.message}`, { cause: err });
+  }
+  if (!found.length) throw new Error(`cannot resolve ${host}: no addresses`);
+  const endpoints = found.map(({ address, family }) => (family === 6 ? `[${address}]:${port}` : `${address}:${port}`));
+  return [...new Set(endpoints)].sort();
+}
+
 /** The method descriptor of `name` (as in the config or as in the proto), or undefined. */
 function findMethod(ServiceCtor, name) {
   return ServiceCtor.service[name] || Object.values(ServiceCtor.service).find((m) => m.originalName === name);
@@ -124,8 +154,13 @@ async function loadService(streamDef, ctx) {
  * With `streamDef.probesPerRun` K above 1 the run makes K calls at once, each
  * on its own connection, and resolves to their merged outcome (mergeProbes).
  *
+ * With `opts.endpoint` ("ip:port", one address of the target from
+ * resolveEndpoints) the call connects to that address and still names the
+ * target's host in TLS (server name and certificate check) and in the
+ * HTTP/2 authority, so certificates and virtual hosts work as through the name.
+ *
  * @param {object} streamDef stream definition from config
- * @param {object} opts { addr, tls, timeoutMs, minFrames, auth, includeDirs }
+ * @param {object} opts { addr, tls, timeoutMs, minFrames, auth, includeDirs, endpoint }
  * @return {Promise<{
  *   result: 'ok'|'timeout'|'insufficient_frames'|'slow_first_frame'|'frame_gap'|
  *           'validation_failed'|'stale'|'error',
@@ -140,7 +175,7 @@ function checkStream(streamDef, opts) {
   // Several probes each take their own connection: grpc-js otherwise shares one
   // connection between clients of the same target through its global subchannel
   // pool, and a balancer that picks a backend per connection would see one client.
-  const ctx = { ...streamContext(streamDef, opts), ownConnection: probes > 1 };
+  const ctx = { ...streamContext(streamDef, opts), ownConnection: probes > 1, endpoint: opts.endpoint };
   const { target, useTls } = ctx;
 
   return loadService(streamDef, ctx).then(
@@ -194,8 +229,12 @@ function runStream(ServiceCtor, streamDef, ctx) {
     const requests = clientStream ? streamDef.requests || [streamDef.request || {}] : [];
     const minFrames = clientStream && !bidi ? 1 : streamDef.minFrames || opts.minFrames || 1;
     const grpcWeb = streamDef.transport === 'grpc-web';
-    const clientInstance = grpcWeb ? null
-      : new ServiceCtor(target, creds, ctx.ownConnection ? { 'grpc.use_local_subchannel_pool': 1 } : {});
+    const channelOpts = ctx.ownConnection ? { 'grpc.use_local_subchannel_pool': 1 } : {};
+    if (ctx.endpoint) {
+      channelOpts['grpc.ssl_target_name_override'] = splitTarget(target).host;
+      channelOpts['grpc.default_authority'] = target;
+    }
+    const clientInstance = grpcWeb ? null : new ServiceCtor(ctx.endpoint || target, creds, channelOpts);
     // expect.changes: the first value of each listed field, and the fields seen with another value since
     const changes = (streamDef.expect && streamDef.expect.changes) || [];
     const firstValues = new Map();
@@ -372,5 +411,5 @@ function runStream(ServiceCtor, streamDef, ctx) {
 }
 
 module.exports = {
-  checkStream, clearCaches, mergeProbes, streamContext, loadService, findMethod,
+  checkStream, clearCaches, mergeProbes, streamContext, loadService, findMethod, splitTarget, resolveEndpoints,
 };
