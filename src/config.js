@@ -9,7 +9,9 @@ const path = require('path');
 const { URL } = require('node:url');
 const { UNITS } = require('./freshness');
 const { expandEnv } = require('./auth');
-const { splitTarget } = require('./checker');
+const {
+  splitTarget, methodKind, methodProblems, protoMethod,
+} = require('./checker');
 
 // `proto` is required unless the stream resolves its schema through server reflection.
 const REQUIRED_STREAM_FIELDS = ['name', 'package', 'service', 'method'];
@@ -195,9 +197,18 @@ function loadConfig(configPath, env = process.env) {
     }
     const tag = s.name ? `stream "${s.name}"` : `streams[${i}]`;
     const minFrames = s.minFrames || cfg.minFrames;
+    // The kind of the method, when the proto file names it: a unary or
+    // client-streaming method returns one response, and the settings that
+    // compare frames stop the checker here. A file that does not load, or a
+    // stream with server reflection, is left to the checks.
+    let method;
+    if (!s.reflection && typeof s.proto === 'string' && s.package && s.service && s.method && fs.existsSync(path.resolve(s.proto))) {
+      try { method = protoMethod(s, cfg.protoIncludeDirs); } catch { method = undefined; }
+    }
+    const oneResponse = Boolean(method) && !method.responseStream;
     // expectedGapMs, the normal time between two frames, derives the limits the stream does not set.
     const derivedFirst = s.expectedGapMs !== undefined && s.maxFirstFrameMs === undefined;
-    if (numberProblem(s.expectedGapMs, false, MAX_TIMER_MS) === null && Number.isInteger(minFrames) && minFrames >= 2) {
+    if (!oneResponse && numberProblem(s.expectedGapMs, false, MAX_TIMER_MS) === null && Number.isInteger(minFrames) && minFrames >= 2) {
       if (s.maxGapMs === undefined) s.maxGapMs = 1.5 * s.expectedGapMs;
       if (s.maxFirstFrameMs === undefined) s.maxFirstFrameMs = cfg.firstFrameTimeoutMs;
       if (s.timeoutMs === undefined && typeof s.maxGapMs === 'number' && typeof s.maxFirstFrameMs === 'number') {
@@ -259,7 +270,7 @@ function loadConfig(configPath, env = process.env) {
     if (typeof s.maxFirstFrameMs === 'number' && s.maxFirstFrameMs >= budgetMs) {
       problems.push(`${tag}: "maxFirstFrameMs" ${s.maxFirstFrameMs} must be below the ${budgetMs} ms check budget ("timeoutMs"), or a slow first frame ends as a timeout${derivedFirst ? ' (with "expectedGapMs" it is "firstFrameTimeoutMs" unless set)' : ''}`);
     }
-    if (typeof s.maxGapMs === 'number' && Number.isInteger(minFrames) && minFrames >= 2) {
+    if (!oneResponse && typeof s.maxGapMs === 'number' && Number.isInteger(minFrames) && minFrames >= 2) {
       const first = typeof s.maxFirstFrameMs === 'number' ? s.maxFirstFrameMs : 0;
       const needMs = first + (minFrames - 1) * s.maxGapMs;
       if (budgetMs < needMs) {
@@ -276,7 +287,7 @@ function loadConfig(configPath, env = process.env) {
       problems.push(`${tag}: expect.changes must be a non-empty array of field paths like ["seq", "ts"]`);
     }
     for (const [key, set] of [['maxGapMs', s.maxGapMs !== undefined], ['expectedGapMs', s.expectedGapMs !== undefined], ['expect.changes', changes !== undefined]]) {
-      if (set && minFrames < 2) {
+      if (set && minFrames < 2 && !oneResponse) {
         problems.push(`${tag}: "${key}" compares frames with each other and needs "minFrames" of 2 or more, got ${minFrames}`);
       }
     }
@@ -328,6 +339,12 @@ function loadConfig(configPath, env = process.env) {
         if (s[key] !== undefined) problems.push(`${tag}: "hold" needs a server-streaming method and cannot be used with "${key}"`);
       }
       if (s.transport === 'grpc-web') problems.push(`${tag}: "hold" needs native gRPC and cannot be used with "transport": "grpc-web"`);
+    }
+    if (method) {
+      for (const problem of methodProblems(s, method)) problems.push(`${tag}: ${problem}`);
+      if (s.hold !== undefined && methodKind(method) !== 'server-streaming') {
+        problems.push(`${tag}: "hold" needs a server-streaming method; ${s.method} is ${methodKind(method)}`);
+      }
     }
     // perEndpoint: check every address of the stream's host on its own, one series per address.
     if (s.perEndpoint !== undefined && typeof s.perEndpoint !== 'boolean') {

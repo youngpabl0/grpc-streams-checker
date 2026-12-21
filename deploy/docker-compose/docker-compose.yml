@@ -42,7 +42,8 @@ x-demo-server: &demo-server
 
 services:
   # Frames every 200 to 500 ms: always passes (btc_quotes, eth_quotes, btc_watch,
-  # and btc_quotes_web through Envoy).
+  # btc_quotes_web through Envoy, and btc_price, a unary call answered in
+  # 200 to 500 ms).
   demo-healthy:
     <<: *demo-server
     command: ["node", "examples/demo-server.js", "--jitter=300"]
@@ -62,6 +63,7 @@ services:
   # Frames arrive, payloads are empty: validation_failed (missing_field).
   # broken_quotes also holds a subscription open: its invalid frames count in
   # grpc_stream_hold_invalid_frames_total and fire GrpcStreamHoldInvalidFrames.
+  # broken_price calls the unary GetPrice here: its answer is empty too.
   demo-broken:
     <<: *demo-server
     command: ["node", "examples/demo-server.js", "--broken"]

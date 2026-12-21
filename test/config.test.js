@@ -323,6 +323,7 @@ test('grpc-web: requests, teardown and reflection -> each problem named', () => 
 test('requests, requestDelayMs and teardown load when well-formed', () => {
   const s = {
     ...validStream,
+    method: 'WatchPrices',
     requests: [{ action: 'subscribe' }, { action: 'update' }],
     requestDelayMs: 500,
     teardown: [{ action: 'unsubscribe' }],
@@ -350,7 +351,7 @@ test('malformed requests and teardown -> each problem named', () => {
 
 test('requestDelayMs: positive, only with requests, and within the check budget', () => {
   const load = (extra, top = {}) => () => loadConfig(
-    tmpConfig({ addr: 'x:1', ...top, streams: [{ ...validStream, ...extra }] }), {},
+    tmpConfig({ addr: 'x:1', ...top, streams: [{ ...validStream, method: 'WatchPrices', ...extra }] }), {},
   );
   assert.throws(load({ requests: [{}], requestDelayMs: 0 }), /"requestDelayMs" must be a positive number, got 0/);
   assert.throws(load({ requestDelayMs: 100 }), /"requestDelayMs" needs "requests"/);
@@ -527,4 +528,80 @@ test('a bad auth.tokenSource exits the CLI with code 2', () => {
   const res = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'index.js'), '--once'], { env: { ...process.env, CONFIG: p }, encoding: 'utf8' });
   assert.equal(res.status, 2);
   assert.match(res.stdout + res.stderr, /auth.tokenSource.refreshSeconds must be a positive number/);
+});
+
+test('unary method from the proto: the settings that apply load, the global minFrames does not apply', () => {
+  const cfg = loadConfig(tmpConfig({
+    addr: 'x:1',
+    minFrames: 3,
+    streams: [{
+      ...validStream, method: 'GetPrice', request: { symbol: 'X' }, timeoutMs: 3000, maxFirstFrameMs: 1000,
+      probesPerRun: 3, expect: { fields: ['price'], range: { price: { min: 0 } } }, freshness: { field: 'ts', maxAgeSeconds: 10 },
+    }, {
+      ...validStream, name: 's2', method: 'GetPrice', perEndpoint: true,
+    }, {
+      ...validStream, name: 's3', method: 'GetPrice', transport: 'grpc-web', minFrames: 1,
+    }],
+  }), {});
+  assert.deepEqual(cfg.warnings, []);
+  assert.equal(cfg.streams[0].maxGapMs, undefined);
+});
+
+test('unary method from the proto: settings for streamed responses, request streams and hold -> exit code 2 naming each', () => {
+  const unary = { ...validStream, method: 'GetPrice' };
+  const cases = [
+    [{ minFrames: 2 }, {}, 'stream "s1": "minFrames" 2 needs a streaming response; GetPrice is unary and returns one response'],
+    [{ maxGapMs: 500 }, { minFrames: 3 }, 'stream "s1": "maxGapMs" compares response frames; GetPrice is unary and returns one response'],
+    [{ maxGapMs: 500 }, {}, 'stream "s1": "maxGapMs" compares response frames; GetPrice is unary and returns one response'],
+    [{ expectedGapMs: 500 }, { minFrames: 3 }, 'stream "s1": "expectedGapMs" compares response frames; GetPrice is unary and returns one response'],
+    [{ expect: { changes: ['ts'] } }, { minFrames: 3 }, 'stream "s1": "expect.changes" compares response frames; GetPrice is unary and returns one response'],
+    [{ requests: [{}] }, {}, 'stream "s1": "requests" needs a client-streaming or bidirectional method; GetPrice is unary and takes one "request"'],
+    [{ teardown: [{}] }, {}, 'stream "s1": "teardown" needs a bidirectional method; GetPrice is unary'],
+    [{ hold: { maxSilenceSeconds: 10 } }, {}, 'stream "s1": "hold" needs a server-streaming method; GetPrice is unary'],
+  ];
+  for (const [extra, top, problem] of cases) {
+    let message;
+    try {
+      loadConfig(tmpConfig({ addr: 'x:1', ...top, streams: [{ ...unary, ...extra }] }), {});
+    } catch (err) {
+      message = err.message;
+    }
+    const problems = (message || '').split('\n  - ').slice(1);
+    assert.deepEqual(problems, [problem], JSON.stringify(extra));
+  }
+  // the CLI stops with exit code 2 and the reason
+  const run = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'index.js'), '--once'], {
+    env: { ...process.env, CONFIG: tmpConfig({ addr: 'x:1', streams: [{ ...unary, minFrames: 2 }] }) }, encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(run.status, 2);
+  assert.match(run.stdout, /"minFrames\\" 2 needs a streaming response; GetPrice is unary/);
+});
+
+test('method kinds the proto cannot tell are left to the checks: reflection, a missing method, a proto that does not parse', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-proto-'));
+  const broken = path.join(dir, 'broken.proto');
+  fs.writeFileSync(broken, 'syntax = "proto3"; service {');
+  const load = (stream) => loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, ...stream }] }), {});
+  assert.equal(load({ proto: undefined, reflection: true, method: 'GetPrice', minFrames: 2, hold: { maxSilenceSeconds: 10 } }).streams.length, 1);
+  assert.equal(load({ method: 'NoSuchMethod', minFrames: 2 }).streams.length, 1);
+  assert.equal(load({ proto: broken, minFrames: 2 }).streams.length, 1);
+});
+
+test('a config reload reads the proto again: a method that became unary is caught', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-proto-'));
+  const file = path.join(dir, 'p.proto');
+  const write = (ret) => fs.writeFileSync(file, `syntax = "proto3"; package p; message M { string a = 1; } service S { rpc Get(M) returns (${ret}); }`);
+  const config = tmpConfig({ addr: 'x:1', streams: [{ name: 's', proto: file, package: 'p', service: 'S', method: 'Get', minFrames: 2 }] });
+  write('stream M');
+  assert.equal(loadConfig(config, {}).streams.length, 1);
+  write('M');
+  assert.throws(() => loadConfig(config, {}), /"minFrames" 2 needs a streaming response; Get is unary/);
+});
+
+test('client-streaming method from the proto: a per-stream minFrames above 1 and hold -> config errors', () => {
+  assert.throws(
+    () => loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, method: 'RecordTicks', minFrames: 3, hold: { maxSilenceSeconds: 5 } }] }), {}),
+    (err) => /"minFrames" 3 needs a streaming response; RecordTicks is client-streaming/.test(err.message)
+      && /"hold" needs a server-streaming method; RecordTicks is client-streaming/.test(err.message),
+  );
 });

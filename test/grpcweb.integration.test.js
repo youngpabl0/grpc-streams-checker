@@ -49,6 +49,11 @@ function handle(req, res) {
     }
     res.writeHead(200, { 'content-type': 'application/grpc-web+proto' });
     if (symbol === 'SILENT') return undefined;
+    // Unary (GetPrice): one response frame, then the trailers.
+    if (req.url.endsWith('/GetPrice')) {
+      const answer = symbol === 'BROKEN' ? { symbol: '' } : { symbol, price: 1, ts: Date.now() };
+      return res.end(Buffer.concat([encodeFrame(priceStream.responseSerialize(answer)), trailers('grpc-status: 0\r\n')]));
+    }
     if (symbol === 'BROKEN') return res.write(encodeFrame(priceStream.responseSerialize({ symbol: '' })));
     if (symbol === 'FAIL') return res.end(Buffer.concat([tick(symbol), trailers('grpc-status: 14\r\ngrpc-message: feed%20down\r\n')]));
     if (symbol === 'SHORT') return res.end(Buffer.concat([tick(symbol), trailers('grpc-status: 0\r\n')]));
@@ -192,16 +197,17 @@ test('grpc-web: a bidirectional or client-streaming method -> error that says wh
   assert.match(out.error, /grpc-web has no client-streaming or bidirectional calls; WatchPrices is bidirectional/);
 });
 
-test('a unary method -> the same error on grpc-web and on native gRPC', async () => {
-  const fixtures = path.join(__dirname, 'fixtures');
-  const unary = (transport) => ({
-    name: 'unary', proto: path.join(fixtures, 'clock.proto'), package: 'test.v1', service: 'ClockService', method: 'Now', transport,
-  });
-  for (const transport of ['grpc-web', 'grpc']) {
-    const out = await checkStream(unary(transport), opts({ includeDirs: [fixtures] }));
-    assert.equal(out.result, 'error', transport);
-    assert.equal(out.code, null, transport);
-    assert.equal(out.error, 'Now is a unary method; the checker calls streaming methods only', transport);
-  }
-  assert.ok(!seen.some((r) => r.path.endsWith('/Now')), 'no request goes out');
+test('grpc-web: a unary method -> its one response is checked like a frame', async () => {
+  const unary = (symbol) => webDef(symbol, { method: 'GetPrice', expect: { fields: ['symbol', 'price'], match: { symbol } } });
+  const ok = await checkStream(unary('WEBUNARY'), opts({ minFrames: 3 }));
+  assert.equal(ok.result, 'ok', ok.error);
+  assert.equal(ok.frames, 1);
+  assert.equal(seen.find((r) => r.symbol === 'WEBUNARY').path, '/example.v1.PriceService/GetPrice');
+  const broken = await checkStream(unary('BROKEN'), opts());
+  assert.equal(broken.result, 'validation_failed');
+  const denied = await checkStream(unary('DENIED'), opts());
+  assert.equal(denied.result, 'error');
+  assert.equal(denied.code, 'PERMISSION_DENIED');
+  const silent = await checkStream(unary('SILENT'), opts({ timeoutMs: 300 }));
+  assert.equal(silent.result, 'timeout');
 });

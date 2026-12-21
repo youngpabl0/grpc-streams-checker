@@ -137,6 +137,27 @@
       "request": { "symbol": "AVAXUSD" },
       "expect": { "fields": ["symbol", "price", "ts"] },
       "maxFirstFrameMs": 1000
+    },
+    {
+      "name": "btc_price",
+      "proto": "examples/price.proto",
+      "package": "example.v1",
+      "service": "PriceService",
+      "method": "GetPrice",
+      "request": { "symbol": "BTCUSD" },
+      "maxFirstFrameMs": 2000,
+      "expect": { "fields": ["symbol", "price", "ts"], "match": { "symbol": "BTCUSD" } },
+      "freshness": { "field": "ts", "maxAgeSeconds": 10 }
+    },
+    {
+      "name": "broken_price",
+      "addr": "demo-broken:50051",
+      "proto": "examples/price.proto",
+      "package": "example.v1",
+      "service": "PriceService",
+      "method": "GetPrice",
+      "request": { "symbol": "ADAUSD" },
+      "expect": { "fields": ["symbol", "price", "ts"] }
     }
   ]
 }

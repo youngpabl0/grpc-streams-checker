@@ -7,7 +7,7 @@
  *
  *   node examples/demo-server.js          # serves PriceService on :50051: PriceStream
  *                                         # (server stream), WatchPrices (bidirectional),
- *                                         # RecordTicks (client stream)
+ *                                         # RecordTicks (client stream), GetPrice (unary)
  *   cp streams.example.json streams.json
  *   node src/index.js --once              # all checks should pass
  *
@@ -140,6 +140,26 @@ function recordTicks(call, callback) {
   call.on('end', () => callback(null, { count, ts: Date.now() }));
 }
 
+// Answers one tick in the mode in force: never in silent mode, the status in
+// error mode, an empty tick in broken mode, the cached tick in stale mode,
+// after the --slow delay otherwise (the "slow" phase of --cycle waits 1.5 s).
+function getPrice(call, callback) {
+  const mode = currentMode();
+  if (mode === 'silent') return;
+  if (mode === 'error') {
+    const name = errorCode || 'UNAVAILABLE';
+    callback({ code: grpc.status[name] ?? grpc.status.UNAVAILABLE, details: `demo server: ${name}` });
+    return;
+  }
+  const symbol = call.request.symbol || 'BTCUSD';
+  const timer = setTimeout(() => {
+    if (mode === 'broken') callback(null, { symbol: '', price: 0, ts: 0 });
+    else if (mode === 'stale') callback(null, { symbol, price: 50123.45, ts: startedAt - 60000 });
+    else callback(null, { symbol, price: 50000 + Math.random() * 1000, ts: Date.now() });
+  }, (mode === 'slow' ? 1500 : delayMs) + Math.random() * jitterMs);
+  call.on('cancelled', () => clearTimeout(timer));
+}
+
 // --require-token: refuse a call without a valid token; end it when the token expires.
 function withToken(handler) {
   if (!tokenHeader) return handler;
@@ -167,7 +187,10 @@ function withToken(handler) {
 
 const server = new grpc.Server();
 server.addService(proto.example.v1.PriceService.service, {
-  PriceStream: withToken(priceStream), WatchPrices: withToken(watchPrices), RecordTicks: withToken(recordTicks),
+  PriceStream: withToken(priceStream),
+  WatchPrices: withToken(watchPrices),
+  RecordTicks: withToken(recordTicks),
+  GetPrice: withToken(getPrice),
 });
 if (reflection) {
   // required lazily: @grpc/reflection is a dev dependency, only this flag needs it

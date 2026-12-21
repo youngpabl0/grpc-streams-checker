@@ -146,7 +146,11 @@ let noneAddr;
 before(async () => {
   const full = new grpc.Server();
   servers.push(full);
-  full.addService(price.example.v1.PriceService.service, { PriceStream: priceStream, WatchPrices: watchPrices });
+  full.addService(price.example.v1.PriceService.service, {
+    PriceStream: priceStream,
+    WatchPrices: watchPrices,
+    GetPrice: (call, callback) => callback(null, { symbol: call.request.symbol, price: 100, ts: Date.now() }),
+  });
   new ReflectionService(priceDef).addToServer(full);
   fullAddr = await bind(full);
 
@@ -186,6 +190,16 @@ test('reflection (v1): stream without a .proto resolves and passes validation', 
   );
   assert.equal(out.result, 'ok', out.error);
   assert.equal(out.frames, 3);
+});
+
+test('reflection: a unary method is recognized from the fetched descriptor; a minFrames above 1 is an error', async () => {
+  const unary = (extra) => priceDefNoProto({ method: 'GetPrice', request: { symbol: 'SOLUSD' }, ...extra });
+  const out = await checkStream(unary({ expect: { match: { symbol: 'SOLUSD' } } }), opts(fullAddr, { minFrames: 3 }));
+  assert.equal(out.result, 'ok', out.error);
+  assert.equal(out.frames, 1);
+  const bad = await checkStream(unary({ minFrames: 2 }), opts(fullAddr));
+  assert.equal(bad.result, 'error');
+  assert.equal(bad.error, '"minFrames" 2 needs a streaming response; GetPrice is unary and returns one response');
 });
 
 test('reflection: a bidirectional method is recognized from the fetched descriptor', async () => {

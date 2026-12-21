@@ -5,6 +5,59 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-21
+
+### Added
+- Unary methods (`rpc M(A) returns (B)`) are checked: the checker sends
+  `request`, waits for the one response within `timeoutMs` and checks it
+  like a frame. The kind comes from the method in the `.proto` file or
+  from server reflection; no new setting. The results, metrics, alerts,
+  dashboard, check log and webhook are those of a stream: `ok`, `timeout`
+  (no answer), `error` with the gRPC status, `validation_failed`, `stale`,
+  and `slow_first_frame`, as `maxFirstFrameMs` limits the response time.
+  `frames` is 1 and the response time is the time to first frame.
+- `expect` (`fields`, `match`, `range`), `freshness`, `probesPerRun`,
+  `perEndpoint`, `auth` with `tokenSource` and `"transport": "grpc-web"`
+  work for unary methods.
+- Demo: `GetPrice` (unary) in `examples/price.proto` and the demo server
+  (it answers in each demo mode: empty in `--broken`, old in `--stale`,
+  never in `--silent`, a status in `--error`); `price_quote` in
+  `streams.example.json`; `btc_price` (passes) and `broken_price`
+  (`validation_failed`) in the demo stack, which now checks fourteen
+  streams.
+- README section "Unary checks".
+
+### Changed
+- When a stream's `proto` file declares the method, the checker reads its
+  kind at startup and on every reload and stops with exit code 2 for a
+  setting the method cannot honour: on a unary or client-streaming method
+  a per-stream `minFrames` above 1, `maxGapMs`, `expectedGapMs`,
+  `expect.changes` and `hold`; `requests` on a server-streaming or unary
+  method; `teardown` on anything but a bidirectional method; `hold` on
+  any method that is not server-streaming; a client-streaming or
+  bidirectional method over grpc-web. Before, these ended every check
+  with `result="error"` (or, for `hold`, logged `stream cannot be held`).
+  Streams with server reflection still learn the method at run time and
+  end the check with `result="error"` and the same message.
+- A per-stream `minFrames` above 1 on a client-streaming method is an
+  error; before, it was ignored. The global `minFrames` still applies only
+  to streamed responses.
+- The messages name the kind of the method, for example `"maxGapMs"
+  compares response frames; RecordTicks is client-streaming and returns one
+  response`.
+- Helm chart 0.13.0 with appVersion 2.11.0.
+
+### Upgrading
+- A unary method used to end every check with `result="error"` and "<method>
+  is a unary method; the checker calls streaming methods only"; it is now
+  checked. A stream that pointed at a unary method on purpose to get a
+  failing check now passes when the server answers.
+- A config whose streams set one of the settings above on a method that
+  cannot use it now stops the checker with exit code 2 (a reload with it is
+  rejected and the running config stays). Such a stream failed every check
+  before; remove the setting. No metric was renamed or removed and no port
+  changed.
+
 ## [2.10.0] - 2026-12-21
 
 ### Added

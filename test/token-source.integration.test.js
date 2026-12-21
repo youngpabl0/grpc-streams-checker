@@ -55,9 +55,18 @@ function priceStream(call) {
   call.on('cancelled', () => { clearInterval(frames); clearTimeout(expiry); });
 }
 
+// Unary: the same token rule, one tick in the answer.
+function getPrice(call, callback) {
+  const token = call.metadata.get('accesstoken')[0];
+  const expiresAt = verifyToken(token);
+  if (expiresAt instanceof Error) return callback({ code: grpc.status.UNAUTHENTICATED, details: expiresAt.message });
+  seenTokens.push(token);
+  return callback(null, { symbol: 'X', price: 1, ts: Date.now() });
+}
+
 before(async () => {
   grpcServer = new grpc.Server();
-  grpcServer.addService(proto.example.v1.PriceService.service, { PriceStream: priceStream });
+  grpcServer.addService(proto.example.v1.PriceService.service, { PriceStream: priceStream, GetPrice: getPrice });
   addr = await new Promise((resolve, reject) => {
     grpcServer.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (err, port) => {
       if (err) reject(err); else resolve(`127.0.0.1:${port}`);
@@ -82,9 +91,11 @@ async function until(cond, ms = 5000) {
   }
 }
 
-test('url source: the first token before the first check, refreshed at 80% of a JWT lifetime', async () => {
+test('url source: the first token before the first check, refreshed at 80% of a JWT lifetime', async (t) => {
   const issued = [];
-  const server = await startTokenServer({ ttlSeconds: 2, onIssue: (t) => issued.push(t) });
+  const server = await startTokenServer({ ttlSeconds: 2, onIssue: (token) => issued.push(token) });
+  // a failed assertion must not leave the server and the refresh timer holding the test process open
+  t.after(async () => { await useTokenSource(undefined); if (server.listening) await close(server); });
   const auth = {
     tokenSource: { url: `http://127.0.0.1:${server.address().port}/token`, method: 'POST', tokenPath: 'data.accessToken' },
     header: 'accesstoken',
@@ -98,8 +109,8 @@ test('url source: the first token before the first check, refreshed at 80% of a 
   assert.equal(await refreshes('error'), 0);
 
   // exp is whole seconds, so a 2 s token has 1 to 2 s left: refreshes come 0.8 to 1.6 s apart
-  await until(() => issued.length >= 3, 6000);
-  assert.equal(tokenOf(auth), issued.at(-1));
+  // the server records a token when it sends it; the checker takes it once the answer arrives
+  await until(() => issued.length >= 3 && tokenOf(auth) === issued.at(-1), 6000);
   assert.ok(await refreshes('ok') >= 3);
   const last = (await metrics.authTokenLastRefresh.get()).values[0].value;
   assert.ok(Math.abs(last - Date.now() / 1000) < 3, `last refresh ${last}`);
@@ -247,10 +258,17 @@ test('checks and held streams send the current token; a held stream reopens with
   assert.equal(refused.result, 'error');
   assert.equal(refused.code, 'UNAUTHENTICATED');
 
+  const unary = { ...STREAM, method: 'GetPrice' };
+  const refusedUnary = await checkStream(unary, { ...opts, auth: undefined });
+  assert.equal(refusedUnary.code, 'UNAUTHENTICATED');
+
   await useTokenSource(auth, FAST);
   const out = await checkStream(STREAM, opts);
   assert.equal(out.result, 'ok', out.error);
   assert.equal(seenTokens.at(-1), tokenOf(auth));
+  const unaryOut = await checkStream(unary, opts);
+  assert.equal(unaryOut.result, 'ok', unaryOut.error);
+  assert.equal(seenTokens.at(-1), tokenOf(auth), 'a unary call sends the current token too');
 
   seenTokens.length = 0;
   const events = [];

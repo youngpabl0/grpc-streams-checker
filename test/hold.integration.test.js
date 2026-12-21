@@ -229,11 +229,12 @@ test('stop() cancels the held stream and counts no reset', async () => {
 });
 
 test('a method that is not server-streaming is reported once and not held', async () => {
-  for (const method of ['WatchPrices', 'RecordTicks', 'NoSuchMethod']) {
+  for (const method of ['WatchPrices', 'RecordTicks', 'GetPrice', 'NoSuchMethod']) {
     const { events } = await hold(streamDef('X', 0.9, { method }), (ev) => ev.length >= 1);
     await sleep(50);
     assert.equal(events.length, 1, method);
     assert.equal(events[0].type, 'unsupported');
     assert.match(events[0].error, /hold needs a server-streaming method/);
+    if (method === 'GetPrice') assert.match(events[0].error, /is unary/);
   }
 });

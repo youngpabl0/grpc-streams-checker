@@ -65,6 +65,18 @@
         { "symbol": "BTCUSD", "price": 50001, "ts": 2 }
       ],
       "expect": { "fields": ["ts"], "match": { "count": 2 } }
+    },
+    {
+      "name": "price_quote",
+      "proto": "examples/price.proto",
+      "package": "example.v1",
+      "service": "PriceService",
+      "method": "GetPrice",
+      "_unary_note": "Unary: the one response is checked like a frame; the global minFrames does not apply. \"maxFirstFrameMs\" limits the response time.",
+      "request": { "symbol": "BTCUSD" },
+      "maxFirstFrameMs": 2000,
+      "expect": { "fields": ["symbol", "price", "ts"], "match": { "symbol": "BTCUSD" } },
+      "freshness": { "field": "ts", "maxAgeSeconds": 10 }
     }
   ]
 }

@@ -21,15 +21,19 @@ const packageCache = new Map();
 // The value is a Promise so concurrent checks of one service share one lookup.
 const reflectionCache = new Map();
 
+function parseProto(streamDef, includeDirs) {
+  return protoLoader.loadSync(path.resolve(streamDef.proto), {
+    ...LOADER_OPTS,
+    // lets your proto `import "common/types.proto";` resolve
+    includeDirs: (includeDirs || []).map((d) => path.resolve(d)),
+  });
+}
+
 function loadFromProto(streamDef, includeDirs) {
   const cacheKey = `${streamDef.proto}::${(includeDirs || []).join(',')}`;
   let packageDef = packageCache.get(cacheKey);
   if (!packageDef) {
-    packageDef = protoLoader.loadSync(path.resolve(streamDef.proto), {
-      ...LOADER_OPTS,
-      // lets your proto `import "common/types.proto";` resolve
-      includeDirs: (includeDirs || []).map((d) => path.resolve(d)),
-    });
+    packageDef = parseProto(streamDef, includeDirs);
     packageCache.set(cacheKey, packageDef);
   }
   return packageDef;
@@ -106,6 +110,55 @@ function findMethod(ServiceCtor, name) {
   return ServiceCtor.service[name] || Object.values(ServiceCtor.service).find((m) => m.originalName === name);
 }
 
+/** "unary", "server-streaming", "client-streaming" or "bidirectional", from a method descriptor. */
+function methodKind(method) {
+  if (method.requestStream) return method.responseStream ? 'bidirectional' : 'client-streaming';
+  return method.responseStream ? 'server-streaming' : 'unary';
+}
+
+/**
+ * Settings of `streamDef` that the method cannot honour, as messages ([] if
+ * none). A unary or client-streaming method returns one response, so the
+ * settings that compare frames and a per-stream `minFrames` above 1 do not
+ * fit it. The checker fails such a check with result error; config.js stops
+ * at startup when the method is known from the proto file.
+ */
+function methodProblems(streamDef, method) {
+  const kind = methodKind(method);
+  const name = streamDef.method;
+  const problems = [];
+  if (streamDef.transport === 'grpc-web' && method.requestStream) {
+    problems.push(`grpc-web has no client-streaming or bidirectional calls; ${name} is ${kind}`);
+  }
+  if (!method.requestStream && streamDef.requests) {
+    problems.push(`"requests" needs a client-streaming or bidirectional method; ${name} is ${kind} and takes one "request"`);
+  }
+  if (kind !== 'bidirectional' && streamDef.teardown) {
+    problems.push(`"teardown" needs a bidirectional method; ${name} is ${kind}`);
+  }
+  if (!method.responseStream) {
+    const set = [
+      ['maxGapMs', streamDef.maxGapMs !== undefined], ['expectedGapMs', streamDef.expectedGapMs !== undefined],
+      ['expect.changes', Boolean(streamDef.expect && streamDef.expect.changes)],
+    ].filter(([, on]) => on).map(([key]) => `"${key}"`);
+    if (set.length) problems.push(`${set.join(', ')} ${set.length > 1 ? 'compare' : 'compares'} response frames; ${name} is ${kind} and returns one response`);
+    if (streamDef.minFrames > 1) problems.push(`"minFrames" ${streamDef.minFrames} needs a streaming response; ${name} is ${kind} and returns one response`);
+  }
+  return problems;
+}
+
+/**
+ * The method descriptor of a stream with a `proto` file, read from that file,
+ * or undefined when the service or method is not in it. Throws when the file
+ * does not load. The file is read anew, not from the cache of the checks, so a
+ * config reload sees a changed file. Reflection streams learn their method
+ * only from the server.
+ */
+function protoMethod(streamDef, includeDirs) {
+  const ServiceCtor = dig(grpc.loadPackageDefinition(parseProto(streamDef, includeDirs)), `${streamDef.package}.${streamDef.service}`);
+  return typeof ServiceCtor === 'function' ? findMethod(ServiceCtor, streamDef.method) : undefined;
+}
+
 /** The client constructor of the stream's service, from its proto or through server reflection. */
 async function loadService(streamDef, ctx) {
   const packageDef = streamDef.reflection
@@ -121,15 +174,16 @@ async function loadService(streamDef, ctx) {
 }
 
 /**
- * Open one streaming RPC and consume it like a real client.
+ * Open one RPC and consume it like a real client.
  *
- * The method descriptor picks the call shape. A server-streaming method gets
- * `streamDef.request`. A bidirectional or client-streaming method gets the
- * frames in `streamDef.requests` (or `request` as a single frame), written
- * `requestDelayMs` apart; a client stream then half-closes.
+ * The method descriptor picks the call shape. A server-streaming or unary
+ * method gets `streamDef.request`. A bidirectional or client-streaming method
+ * gets the frames in `streamDef.requests` (or `request` as a single frame),
+ * written `requestDelayMs` apart; a client stream then half-closes.
  *
  * The check collects up to `minFrames` frames (default 1; always 1 for a
- * client stream, which returns one response) within `timeoutMs`, validating
+ * unary or client-streaming method, whose one response counts as the one
+ * frame) within `timeoutMs`, validating
  * each frame's payload against `streamDef.expect`, and passes once every
  * request frame has been sent too. It measures time-to-first-frame and the
  * largest inter-frame gap, then cancels the stream. With `maxFirstFrameMs`
@@ -147,7 +201,7 @@ async function loadService(streamDef, ctx) {
  * The schema comes from `streamDef.proto` or, with `streamDef.reflection`,
  * from the server reflection API of the target (cached per address).
  *
- * With `streamDef.transport` "grpc-web" a server-streaming call goes over
+ * With `streamDef.transport` "grpc-web" a server-streaming or unary call goes over
  * grpc-web (HTTP, `application/grpc-web+proto`) like a browser client's,
  * with the same assertions.
  *
@@ -226,8 +280,10 @@ function runStream(ServiceCtor, streamDef, ctx) {
     const method = findMethod(ServiceCtor, streamDef.method) || {};
     const clientStream = Boolean(method.requestStream);
     const bidi = clientStream && Boolean(method.responseStream);
+    const unary = !clientStream && !method.responseStream;
     const requests = clientStream ? streamDef.requests || [streamDef.request || {}] : [];
-    const minFrames = clientStream && !bidi ? 1 : streamDef.minFrames || opts.minFrames || 1;
+    // A unary or client-streaming call returns one response; minFrames is for streamed responses.
+    const minFrames = method.responseStream ? streamDef.minFrames || opts.minFrames || 1 : 1;
     const grpcWeb = streamDef.transport === 'grpc-web';
     const channelOpts = ctx.ownConnection ? { 'grpc.use_local_subchannel_pool': 1 } : {};
     if (ctx.endpoint) {
@@ -358,28 +414,17 @@ function runStream(ServiceCtor, streamDef, ctx) {
     }
 
     try {
-      if (grpcWeb && clientStream) {
-        throw new Error(`grpc-web has no client-streaming or bidirectional calls; ${streamDef.method} is ${bidi ? 'bidirectional' : 'client-streaming'}`);
-      }
       if (!method.path) {
         throw new Error(`method "${streamDef.method}" not found in ${streamDef.package}.${streamDef.service}`);
       }
-      if (!clientStream && !method.responseStream) {
-        throw new Error(`${streamDef.method} is a unary method; the checker calls streaming methods only`);
-      }
-      if (!clientStream && streamDef.requests) {
-        throw new Error(`"requests" needs a client-streaming or bidirectional method; ${streamDef.method} takes one "request"`);
-      }
-      if (clientStream && !bidi && (streamDef.maxGapMs || changes.length)) {
-        throw new Error(`"maxGapMs" and "expect.changes" compare response frames; ${streamDef.method} is client-streaming and returns one`);
-      }
-      if (!bidi && streamDef.teardown) {
-        throw new Error(`"teardown" needs a bidirectional method; ${streamDef.method} is not one`);
-      }
+      const problems = methodProblems(streamDef, method);
+      if (problems.length) throw new Error(problems.join('; '));
       const metadata = buildMetadata(opts.auth);
       // deadline caps the call at the gRPC layer too, not only our timer
       const options = { deadline: new Date(Date.now() + opts.timeoutMs + 1000) };
+      // grpc-web frames a unary call like a server-streaming one: one response frame, then trailers.
       if (grpcWeb) call = serverStreamCall(target, useTls, method, streamDef.request || {}, metadata, opts.timeoutMs + 1000);
+      else if (unary) call = clientInstance[streamDef.method](streamDef.request || {}, metadata, options, (err, res) => (err ? onError(err) : onFrame(res)));
       else if (!clientStream) call = clientInstance[streamDef.method](streamDef.request || {}, metadata, options);
       else if (bidi) call = clientInstance[streamDef.method](metadata, options);
       else call = clientInstance[streamDef.method](metadata, options, (err, res) => (err ? onError(err) : onFrame(res)));
@@ -412,4 +457,5 @@ function runStream(ServiceCtor, streamDef, ctx) {
 
 module.exports = {
   checkStream, clearCaches, mergeProbes, streamContext, loadService, findMethod, splitTarget, resolveEndpoints,
+  methodKind, methodProblems, protoMethod,
 };

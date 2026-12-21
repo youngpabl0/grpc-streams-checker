@@ -39,6 +39,10 @@ async function startReplica(i) {
       call.on('cancelled', () => clearInterval(timer));
       call.on('error', () => clearInterval(timer));
     },
+    GetPrice(call, callback) {
+      hosts.push(call.getHost());
+      if (i !== SILENT) callback(null, { symbol: call.request.symbol, price: 1, ts: Date.now() });
+    },
   });
   const port = await new Promise((resolve, reject) => {
     server.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (err, p) => (err ? reject(err) : resolve(p)));
@@ -115,6 +119,19 @@ test('one silent replica of three: its endpoint fails every run, the other two p
   // the series of a new endpoint start at 0
   const zero = (await metrics.checkTotal.get()).values.find((v) => v.labels.dc === 'ep-three' && v.labels.endpoint === replicas[0] && v.labels.result === 'error');
   assert.equal(zero.value, 0);
+});
+
+test('a unary method with perEndpoint: one call per address, the silent replica fails alone', async (t) => {
+  const resolve = mock.method(checker, 'resolveEndpoints', async () => [...replicas]);
+  t.after(() => resolve.mock.restore());
+  hosts.length = 0;
+  const out = await checkOnce(cfg('ep-unary'), { ...stream, name: 'pool_unary', method: 'GetPrice' }, () => true, new Set());
+  assert.equal(hosts.length, 3);
+  assert.ok(hosts.every((h) => h === 'pool.test:50051'));
+  assert.equal(out.result, 'timeout');
+  assert.equal(out.error, `${replicas[2]}: no frame within 800ms`);
+  const { checks } = await series('ep-unary');
+  assert.deepEqual(checks, { [`${replicas[0]} ok`]: 1, [`${replicas[1]} ok`]: 1, [`${replicas[2]} timeout`]: 1 });
 });
 
 test('an address gone from DNS loses its series; it starts again from 0 when it comes back', async (t) => {

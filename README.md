@@ -1,8 +1,8 @@
 # grpc-streams-checker
 
-Synthetic monitoring for gRPC **streams** (server-side, bidirectional and client-side): opens every
-stream like a real client, demands real frames with valid payloads, and exports rich Prometheus
-metrics you can page on.
+Synthetic monitoring for gRPC **streams** (server-side, bidirectional and client-side) and
+[unary calls](#unary-checks): opens every stream like a real client, demands real frames with valid
+payloads, and exports rich Prometheus metrics you can page on.
 
 [![CI](https://github.com/youngpabl0/grpc-streams-checker/actions/workflows/ci.yml/badge.svg)](https://github.com/youngpabl0/grpc-streams-checker/actions)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
@@ -42,7 +42,8 @@ For every stream in your config, on every run, the checker:
 2. **opens the streaming RPC** as a real client (TLS or plaintext, optional auth metadata), natively
    or [over grpc-web](#grpc-web-checks) like a browser; a
    [bidirectional or client-side stream](#bidirectional-and-client-streaming-checks) also gets the
-   request frames you configure;
+   request frames you configure; a [unary method](#unary-checks) gets one request and its one
+   response is checked like a frame;
 3. **collects `minFrames` frames** (default 1; set 3 to 5 to verify *sustained* flow, not just a first burp)
    within the time budget, measuring time-to-first-frame and the largest inter-frame gap, and
    [enforcing limits on both](#timing-and-content-assertions) if you set them;
@@ -115,8 +116,9 @@ docker compose up --build
 | Checker metrics | <http://localhost:4777/metrics> |
 | Metrics of the checker with short-lived tokens | <http://localhost:4778/metrics> |
 
-The stack checks twelve streams: four healthy (`btc_quotes` and `eth_quotes`, the bidirectional
-`btc_watch`, and `btc_quotes_web` over grpc-web through Envoy), one quiet but healthy
+The stack checks fourteen streams: four healthy (`btc_quotes` and `eth_quotes`, the bidirectional
+`btc_watch`, and `btc_quotes_web` over grpc-web through Envoy), two [unary](#unary-checks) calls of
+`GetPrice` (`btc_price` passes, `broken_price` gets an empty answer: `validation_failed`), one quiet but healthy
 (`quiet_quotes`: a frame every 2 seconds, configured with [`expectedGapMs`](#timing-and-content-assertions)
 alone), one slow (`slow_quotes`: big
 inter-frame gaps, the occasional `insufficient_frames`), one with empty payloads (`broken_quotes`:
@@ -177,8 +179,7 @@ the variable at the top).
       "proto": "protos/price.proto",       // path to the .proto file
       "package": "example.v1",
       "service": "PriceService",
-      "method": "PriceStream",             // any streaming RPC: server-side, bidirectional, client-side
-                                           // (a unary method ends the check with result: error)
+      "method": "PriceStream",             // any RPC: server-side, bidirectional, client-side, unary
       "request": { "symbol": "BTCUSD" },   // request message for the call
       // "requests": [{...}, {...}],       // instead of "request": frames for a bidirectional or client stream
       // "requestDelayMs": 500,            // pause between the "requests" frames
@@ -251,11 +252,13 @@ reflection); the config only says what to send.
   result is already decided by then. The teardown frames also go out when a check fails while the
   stream is still open.
 - **Client-side streaming** (`rpc M(stream A) returns (B)`): the checker sends the `requests`
-  frames, half-closes and checks the single response with `expect` and `freshness`. `minFrames`
-  does not apply (there is one response); no response within `timeoutMs` gives `result="timeout"`.
-- A single `request` works as a one-frame `requests` list. `requests` on a server-streaming method,
-  or `teardown` on anything but a bidirectional one, ends the check with `result="error"` and a
-  message that says why.
+  frames, half-closes and checks the single response with `expect` and `freshness`. The global
+  `minFrames` does not apply (there is one response), and a per-stream `minFrames` above 1 is an
+  error; no response within `timeoutMs` gives `result="timeout"`.
+- A single `request` works as a one-frame `requests` list. `requests` on a server-streaming or
+  unary method, or `teardown` on anything but a bidirectional one, stops the checker with exit code
+  2 when the stream's `proto` file declares the method, and ends the check with `result="error"`
+  and a message that says why when the method comes through server reflection.
 - At startup `requests` and `teardown` must be non-empty arrays of objects, `request` and
   `requests` are not allowed together, and sending all `requests` frames must fit in the check
   budget: (frames - 1) x `requestDelayMs` below `timeoutMs`. A bad value stops the checker with exit
@@ -287,6 +290,47 @@ change the subscription mid-stream, put the second frame in `requests` and set `
 Try it: the demo server also serves `WatchPrices` (bidirectional: subscribe, ticks, unsubscribe) and
 `RecordTicks` (client stream: send ticks, get a count), and `streams.example.json` checks both
 (`price_watch`, `tick_recorder`).
+
+### Unary checks
+
+A unary method (`rpc M(A) returns (B)`) is checked as one call: the checker sends `request`, waits
+for the one response within `timeoutMs` and checks it the way it checks a frame. The kind comes from
+the method in the schema (the `.proto` file or server reflection); nothing in the config says it.
+
+```json
+{
+  "name": "btc_price",
+  "proto": "examples/price.proto",
+  "package": "example.v1",
+  "service": "PriceService",
+  "method": "GetPrice",
+  "request": { "symbol": "BTCUSD" },
+  "maxFirstFrameMs": 2000,
+  "expect": { "fields": ["symbol", "price", "ts"], "match": { "symbol": "BTCUSD" } },
+  "freshness": { "field": "ts", "maxAgeSeconds": 10 }
+}
+```
+
+- The results are those of a stream: `ok`, `timeout` (no answer within `timeoutMs`), `error` with
+  the gRPC status the server answered, `validation_failed`, `stale`, and `slow_first_frame` when
+  `maxFirstFrameMs` is set: it limits the response time and ends the check when it runs out. The
+  metrics, alerts, dashboard, check log and webhook are the same; the response time is the time to
+  first frame (`grpc_stream_first_frame_duration_seconds`), and `frames` is 1.
+- What applies: `request`, `timeoutMs`, `maxFirstFrameMs`, `expect` (`fields`, `match`, `range`),
+  `freshness`, `probesPerRun` (K calls at once, each on its own connection), `perEndpoint` (one
+  call per address), `"transport": "grpc-web"` (one response frame, then the trailers), `auth`
+  with `tokenSource`, `intervalSeconds`, `addr`, `tls`.
+- The global `minFrames` is for streamed responses and does not apply. The settings that need a
+  stream are errors: a per-stream `minFrames` above 1, `maxGapMs`, `expectedGapMs`,
+  `expect.changes`, `requests`, `teardown` and `hold`. When the stream names a `proto` file the
+  checker reads the method from it at startup and on every reload and stops with exit code 2,
+  naming the stream and the setting. With `"reflection": true` the method is known only once the
+  server answers, so such a check ends with `result="error"` and the same message (and `hold`
+  logs `stream cannot be held`).
+- A client-streaming method also returns one response, so the same rules hold for it: a per-stream
+  `minFrames` above 1 is an error there too.
+
+Try it: the demo server serves `GetPrice`, and `streams.example.json` checks it (`price_quote`).
 
 ### grpc-web checks
 
@@ -324,9 +368,10 @@ frames. A native check against the backend does not see it. A stream with
   (502, 503, 504 and 429 to `UNAVAILABLE`, 401 to `UNAUTHENTICATED`, 403 to `PERMISSION_DENIED`,
   404 to `UNIMPLEMENTED`, 400 to `INTERNAL`, others to `UNKNOWN`); a connection failure is
   `UNAVAILABLE`.
+- Unary methods work too: the response is one frame before the trailers.
 - Not supported: client-side streaming and bidirectional calls (grpc-web has none), so `requests`
-  and `teardown` with grpc-web stop the checker at startup and such a method ends the check with
-  `result="error"`; server reflection (it is a bidirectional call), so a grpc-web stream needs a
+  and `teardown` with grpc-web, and a `proto` file that declares such a method, stop the checker at
+  startup with exit code 2; server reflection (it is a bidirectional call), so a grpc-web stream needs a
   `proto` file; the text format `application/grpc-web-text` and compressed frames.
 
 The [demo stack](#demo-stack-one-command) runs Envoy
@@ -549,9 +594,10 @@ periodic checks, and reports what happens to it:
   needs more than 60; a value below its normal gaps counts `silence` resets on a healthy stream.
 - Server-streaming methods only. `hold` together with `requests`, `teardown` or
   `"transport": "grpc-web"`, an unknown key in the block or a `maxSilenceSeconds` that is not a
-  positive number (at most 2147483.647) stops the checker with exit code 2. A method that turns out
-  to be bidirectional, client-streaming or unary when the schema loads is logged once
-  (`stream cannot be held`, level 50) and not held.
+  positive number (at most 2147483.647) stops the checker with exit code 2, and so does a method
+  that the stream's `proto` file declares as unary, client-streaming or bidirectional. With server
+  reflection such a method is logged once when the schema loads (`stream cannot be held`, level
+  50) and not held.
 - Limits: one held stream sees one replica and one network path. A restart of the checker,
   or a deploy of the server that closes the stream, causes a reset by design, which the alert's
   threshold allows for. `--once` holds nothing; `--only` holds only the streams it names. A config
@@ -693,8 +739,9 @@ Four optional per-stream settings turn what a check measures into pass or fail, 
   out), else `result="validation_failed"` with `rule="out_of_range"`; a value that is not a number
   fails too. int64 fields, which arrive as strings, are compared as numbers.
 
-`maxGapMs` and `expect.changes` compare frames, so they need `minFrames` of 2 or more; a
-client-streaming call has one response, so there they end the check with `result="error"`, while
+`maxGapMs` and `expect.changes` compare frames, so they need `minFrames` of 2 or more; a unary or
+client-streaming call has one response, so there they stop the checker at startup when the `proto`
+file declares the method (with server reflection they end the check with `result="error"`), while
 `maxFirstFrameMs` and `expect.range` apply to its response. The measured time to first frame and
 gap stay in the metrics and the check log for `slow_first_frame` and `frame_gap` checks. A bad
 value stops the checker with exit code 2 and names the setting.
@@ -1164,7 +1211,7 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
 
 Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
 and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.12.0 -f my-values.yaml`.
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.13.0 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.

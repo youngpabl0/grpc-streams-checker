@@ -6,7 +6,7 @@
  * demo uses) and run checkStream against it, covering every result the checker
  * can produce: ok, timeout, insufficient_frames, slow_first_frame, frame_gap,
  * validation_failed, stale, error,
- * for server-streaming, bidirectional and client-streaming methods.
+ * for server-streaming, bidirectional, client-streaming and unary methods.
  */
 'use strict';
 
@@ -106,10 +106,27 @@ function recordTicks(call, callback) {
   call.on('end', () => { if (!silent) callback(null, { count, ts: Date.now() }); });
 }
 
+// Unary: the symbol picks the answer. SILENT never answers, FAIL answers
+// UNAVAILABLE, BROKEN an empty tick, STALE a tick from a minute ago, SLOW a
+// tick after 400ms; anything else a fresh tick at once. `unaryCalls` counts
+// the calls by symbol and the client ports they came from.
+const unaryCalls = new Map();
+function getPrice(call, callback) {
+  const { symbol } = call.request;
+  if (!unaryCalls.has(symbol)) unaryCalls.set(symbol, { calls: 0, peers: new Set() });
+  unaryCalls.get(symbol).calls += 1;
+  unaryCalls.get(symbol).peers.add(call.getPeer());
+  if (symbol === 'SILENT') return;
+  if (symbol === 'FAIL') return callback({ code: grpc.status.UNAVAILABLE, details: 'feed down' });
+  if (symbol === 'BROKEN') return callback(null, { symbol: '' });
+  const ts = symbol === 'STALE' ? Date.now() - 60000 : Date.now();
+  return setTimeout(() => callback(null, { symbol, price: 100, ts }), symbol === 'SLOW' ? 400 : 0);
+}
+
 before(async () => {
   server = new grpc.Server();
   server.addService(proto.example.v1.PriceService.service, {
-    PriceStream: priceStream, WatchPrices: watchPrices, RecordTicks: recordTicks,
+    PriceStream: priceStream, WatchPrices: watchPrices, RecordTicks: recordTicks, GetPrice: getPrice,
   });
   addr = await new Promise((resolve, reject) => {
     server.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (err, port) => {
@@ -451,6 +468,78 @@ test('client stream: maxFirstFrameMs and expect.range apply to the one response;
   for (const extra of [{ maxGapMs: 100 }, { expect: { changes: ['ts'] } }]) {
     const out = await checkStream(recordDef([tick('A')], extra), opts({ minFrames: 3 }));
     assert.equal(out.result, 'error');
-    assert.match(out.error, /"maxGapMs" and "expect\.changes" compare response frames; RecordTicks is client-streaming and returns one/);
+    assert.match(out.error, /^"(maxGapMs|expect\.changes)" compares response frames; RecordTicks is client-streaming and returns one response$/);
   }
+});
+
+const unaryDef = (symbol, extra = {}) => streamDef(symbol, { method: 'GetPrice', ...extra });
+
+test('unary: the one response is the one frame; expect and freshness apply; the global minFrames does not', async () => {
+  const out = await checkStream(
+    unaryDef('OK', { expect: { fields: ['symbol', 'price', 'ts'], match: { symbol: 'OK' }, range: { price: { min: 1 } } }, freshness: { field: 'ts', maxAgeSeconds: 5 } }),
+    opts({ minFrames: 3 }),
+  );
+  assert.equal(out.result, 'ok', out.error);
+  assert.equal(out.frames, 1);
+  assert.ok(out.firstFrameMs > 0, 'the response time is measured as the time to first frame');
+  assert.equal(out.maxGapMs, 0);
+  assert.ok(out.dataAgeSeconds >= 0 && out.dataAgeSeconds < 5, `dataAgeSeconds=${out.dataAgeSeconds}`);
+});
+
+test('unary: each failure mode gets its result', async () => {
+  const broken = await checkStream(unaryDef('BROKEN', { expect: { fields: ['symbol'] } }), opts());
+  assert.equal(broken.result, 'validation_failed');
+  assert.equal(broken.failedRule, 'missing_field');
+  const stale = await checkStream(unaryDef('STALE', { freshness: { field: 'ts', maxAgeSeconds: 10 } }), opts());
+  assert.equal(stale.result, 'stale');
+  const failed = await checkStream(unaryDef('FAIL'), opts());
+  assert.equal(failed.result, 'error');
+  assert.equal(failed.code, 'UNAVAILABLE');
+  assert.match(failed.error, /feed down/);
+  const { out: silent, ms } = await timed(unaryDef('SILENT'), opts({ timeoutMs: 300 }));
+  assert.equal(silent.result, 'timeout');
+  assert.equal(silent.frames, 0);
+  assert.ok(ms < 1000, `ended after ${ms}ms`);
+});
+
+test('unary: maxFirstFrameMs limits the response time and ends the check at the limit', async () => {
+  const { out: slow, ms } = await timed(unaryDef('SLOW', { maxFirstFrameMs: 100 }), opts());
+  assert.equal(slow.result, 'slow_first_frame');
+  assert.equal(slow.error, 'no frame within 100ms, limit 100ms');
+  assert.ok(ms < 350, `ended after ${ms}ms, the answer comes after 400ms`);
+  const fast = await checkStream(unaryDef('OK', { maxFirstFrameMs: 300 }), opts());
+  assert.equal(fast.result, 'ok', fast.error);
+});
+
+test('unary: settings for streamed responses or request streams -> error that names them, no call goes out', async () => {
+  const cases = [
+    [{ minFrames: 2 }, '"minFrames" 2 needs a streaming response; GetPrice is unary and returns one response'],
+    [{ maxGapMs: 100 }, '"maxGapMs" compares response frames; GetPrice is unary and returns one response'],
+    [{ expectedGapMs: 100, expect: { changes: ['ts'] } }, '"expectedGapMs", "expect.changes" compare response frames; GetPrice is unary and returns one response'],
+    [{ request: undefined, requests: [{ symbol: 'NOCALL' }] }, '"requests" needs a client-streaming or bidirectional method; GetPrice is unary and takes one "request"'],
+    [{ teardown: [{ symbol: 'NOCALL' }] }, '"teardown" needs a bidirectional method; GetPrice is unary'],
+  ];
+  for (const [extra, error] of cases) {
+    const out = await checkStream(unaryDef('NOCALL', extra), opts());
+    assert.equal(out.result, 'error');
+    assert.equal(out.code, null);
+    assert.equal(out.error, error);
+  }
+  assert.equal(unaryCalls.get('NOCALL'), undefined, 'no call reached the server');
+});
+
+test('unary: probesPerRun makes that many calls at once, each on its own connection', async () => {
+  const out = await checkStream(unaryDef('PROBES', { probesPerRun: 3 }), opts());
+  assert.equal(out.result, 'ok', out.error);
+  assert.equal(out.probes, 3);
+  assert.equal(out.probesOk, 3);
+  assert.equal(out.framesReceived, 3);
+  assert.equal(unaryCalls.get('PROBES').calls, 3);
+  assert.equal(unaryCalls.get('PROBES').peers.size, 3, 'three client ports');
+});
+
+test('client stream: a per-stream minFrames above 1 -> error instead of being ignored', async () => {
+  const out = await checkStream(recordDef([tick('A')], { minFrames: 3 }), opts());
+  assert.equal(out.result, 'error');
+  assert.equal(out.error, '"minFrames" 3 needs a streaming response; RecordTicks is client-streaming and returns one response');
 });

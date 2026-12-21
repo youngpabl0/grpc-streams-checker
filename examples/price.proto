@@ -1,7 +1,7 @@
 // Copyright 2026 Daniil Romashov
 // SPDX-License-Identifier: Apache-2.0
 //
-// A minimal example service with one RPC of each streaming kind, used by
+// A minimal example service with one RPC of each kind, used by
 // streams.example.json. Replace with your own proto(s) to monitor real streams.
 
 syntax = "proto3";
@@ -18,6 +18,9 @@ service PriceService {
 
   // Client-side stream: the client sends ticks, half-closes, gets one summary.
   rpc RecordTicks(stream PriceTick) returns (TickSummary);
+
+  // Unary: one request, one PriceTick in the answer.
+  rpc GetPrice(PriceRequest) returns (PriceTick);
 }
 
 message PriceRequest {

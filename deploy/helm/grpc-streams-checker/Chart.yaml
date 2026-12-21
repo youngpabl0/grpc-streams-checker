@@ -4,8 +4,8 @@ apiVersion: v2
 name: grpc-streams-checker
 description: Synthetic monitoring for gRPC streams, with Prometheus metrics and ready-made alert rules.
 type: application
-version: 0.12.0
-appVersion: "2.10.0"
+version: 0.13.0
+appVersion: "2.11.0"
 home: https://github.com/youngpabl0/grpc-streams-checker
 sources:
   - https://github.com/youngpabl0/grpc-streams-checker
@@ -27,17 +27,17 @@ annotations:
     - name: Source
       url: https://github.com/youngpabl0/grpc-streams-checker
     - name: Configuration
-      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.10.0/README.md#configuration
+      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.11.0/README.md#configuration
   artifacthub.io/changes: |
     - kind: added
-      description: auth.tokenSource fetches short-lived tokens from a file or an HTTP(S) endpoint (optionally AWS SigV4-signed) and refreshes them before they expire; auth.header and auth.scheme pick the header
-    - kind: added
-      description: Alert GrpcStreamsCheckerAuthTokenRefreshFailing on the new counter grpc_streams_checker_auth_token_refresh_total
+      description: Unary methods are checked as one call whose one response is validated like a frame (expect, freshness, maxFirstFrameMs as the response-time limit, probesPerRun, perEndpoint, grpc-web)
     - kind: changed
-      description: Runs application version 2.10.0
+      description: Settings that need a streamed response (a per-stream minFrames above 1, maxGapMs, expectedGapMs, expect.changes, hold) or a request stream are config errors on a unary method and stop the checker when the proto file declares it
+    - kind: changed
+      description: Runs application version 2.11.0
   artifacthub.io/images: |
     - name: grpc-streams-checker
-      image: ghcr.io/youngpabl0/grpc-streams-checker:2.10.0
+      image: ghcr.io/youngpabl0/grpc-streams-checker:2.11.0
       platforms:
         - linux/amd64
         - linux/arm64

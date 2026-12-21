@@ -5,7 +5,7 @@
 'use strict';
 
 /**
- * A server-streaming call over grpc-web, the way a browser client makes it:
+ * A server-streaming or unary call over grpc-web, the way a browser client makes it:
  * HTTP POST with `application/grpc-web+proto` framing, usually through a proxy
  * such as Envoy's grpc_web filter.
  *
@@ -104,7 +104,8 @@ function statusOf(fields) {
 }
 
 /**
- * Start a server-streaming call over grpc-web.
+ * Start a server-streaming or unary call over grpc-web (a unary response is
+ * one frame before the trailers).
  *
  * @param {string} target host:port of the grpc-web endpoint
  * @param {boolean} useTls https when true, http otherwise
