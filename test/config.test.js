@@ -605,3 +605,92 @@ test('client-streaming method from the proto: a per-stream minFrames above 1 and
       && /"hold" needs a server-streaming method; RecordTicks is client-streaming/.test(err.message),
   );
 });
+
+const scenarioStream = {
+  ...validStream,
+  name: 's1',
+  method: 'WatchAlerts',
+  trigger: { method: 'CreateAlert', request: { symbol: 'X', note: '${CHECK_ID} ${TEAM}' } },
+  cleanup: { method: 'DeleteAlert', request: { id: '${trigger.id}' }, timeoutMs: 2000 },
+  expect: { fields: ['ts'], match: { type: 'created', 'alert.id': '${trigger.id}' } },
+};
+
+/** The problems of a config with one stream (none: []). */
+function problemsOf(stream, top = {}) {
+  try {
+    loadConfig(tmpConfig({ addr: 'x:1', ...top, streams: [stream] }), {});
+    return [];
+  } catch (err) {
+    return err.message.split('\n  - ').slice(1);
+  }
+}
+
+test('trigger and cleanup: a scenario check loads with the settings that work with it', () => {
+  const cfg = loadConfig(tmpConfig({
+    addr: 'x:1',
+    minFrames: 3,
+    labels: { team: 'pricing' },
+    auth: { token: '${T}' },
+    streams: [
+      {
+        ...scenarioStream, maxFirstFrameMs: 1000, timeoutMs: 3000, probesPerRun: 2, freshness: { field: 'ts', maxAgeSeconds: 10 },
+        infoLabels: { id: 'alert.id' },
+      },
+      {
+        ...scenarioStream, name: 's2', perEndpoint: true, minFrames: 1,
+        trigger: { ...scenarioStream.trigger, addr: 'y:2', delayMs: 200, service: 'PriceService', package: 'example.v1', proto: PROTO },
+      },
+      { ...scenarioStream, name: 's3', proto: undefined, reflection: true, cleanup: undefined },
+    ],
+  }), {});
+  assert.deepEqual(cfg.warnings, []);
+  assert.equal(cfg.streams[0].maxGapMs, undefined, 'nothing is derived for a scenario check');
+});
+
+test('trigger and cleanup: every bad setting and every setting that cannot work with a trigger -> exit code 2 naming it', () => {
+  const s = scenarioStream;
+  const cases = [
+    [{ trigger: 'CreateAlert' }, 'stream "s1": "trigger" must be an object like { "method": "CreateAlert", "request": { ... } }'],
+    [{ trigger: { request: {} } }, 'stream "s1": "trigger" needs "method", the name of a unary method'],
+    [{ trigger: { ...s.trigger, retries: 3 } }, 'stream "s1": "trigger": unknown setting "retries"'],
+    [{ cleanup: { ...s.cleanup, delayMs: 5 } }, 'stream "s1": "cleanup": unknown setting "delayMs"'],
+    [{ trigger: { ...s.trigger, request: [] } }, 'stream "s1": trigger.request must be a message (a JSON object)'],
+    [{ trigger: { ...s.trigger, addr: '' } }, 'stream "s1": trigger.addr must be a non-empty string'],
+    [{ trigger: { ...s.trigger, proto: '/nope.proto' } }, 'stream "s1": trigger.proto file not found: /nope.proto'],
+    [{ trigger: { ...s.trigger, delayMs: 0 } }, 'stream "s1": trigger.delayMs must be a positive number, got 0'],
+    [{ trigger: { ...s.trigger, delayMs: 3000 }, timeoutMs: 2000 }, 'stream "s1": trigger.delayMs 3000 must be below the 2000 ms check budget ("timeoutMs")'],
+    [{ timeoutMs: 800 }, 'stream "s1": trigger.delayMs 1000 (the default) must be below the 800 ms check budget ("timeoutMs")'],
+    [{ cleanup: { ...s.cleanup, timeoutMs: -1 } }, 'stream "s1": cleanup.timeoutMs must be a positive number, got -1'],
+    [{ trigger: { ...s.trigger, request: { note: '${trigger.id}' } } }, 'stream "s1": trigger.request cannot use ${trigger.id}: the trigger has no response yet'],
+    [{ trigger: { method: 'NoSuch' } }, 'stream "s1": "trigger": method "NoSuch" not found in example.v1.PriceService'],
+    [{ trigger: { method: 'WatchAlerts' } }, 'stream "s1": "trigger" needs a unary method; WatchAlerts is server-streaming'],
+    [{ cleanup: { method: 'RecordTicks' } }, 'stream "s1": "cleanup" needs a unary method; RecordTicks is client-streaming'],
+    [{ method: 'GetPrice' }, 'stream "s1": "trigger" needs a server-streaming method; GetPrice is unary'],
+    [{ expect: { match: { type: 'created' } } }, 'stream "s1": "trigger" needs an expect.match entry with ${CHECK_ID} or ${trigger.<field>} (like "alert.id": "${trigger.id}") to recognise its frame among the other frames of the stream'],
+    [{ expect: { match: { 'alert.id': '/^${trigger.id}$/' } } }, 'stream "s1": expect.match."alert.id" is a regex; ${CHECK_ID} and ${trigger.<field>} go only into plain values'],
+    [{ request: { symbol: '${CHECK_ID}' } }, 'stream "s1": "request" cannot use ${CHECK_ID}: placeholders are filled in trigger.request, cleanup.request and expect.match'],
+    [{ hold: { maxSilenceSeconds: 5 } }, 'stream "s1": "trigger" cannot be used with "hold": a held subscription has no trigger to recognise frames by'],
+    [{ minFrames: 2 }, 'stream "s1": "trigger" cannot be used with "minFrames": the check waits for one matching frame'],
+    [{ maxGapMs: 500 }, 'stream "s1": "trigger" cannot be used with "maxGapMs": the check waits for one matching frame and compares no frames'],
+    [{ expectedGapMs: 500 }, 'stream "s1": "trigger" cannot be used with "expectedGapMs": the check waits for one matching frame and compares no frames'],
+    [{ expect: { ...s.expect, changes: ['ts'] } }, 'stream "s1": "trigger" cannot be used with "expect.changes": the check waits for one matching frame and compares no frames'],
+    [{ trigger: undefined, expect: { match: { 'alert.id': 'a-1' } } }, 'stream "s1": "cleanup" needs a "trigger" (it undoes what the trigger made)'],
+    [{ trigger: undefined, cleanup: undefined }, 'stream "s1": expect.match."alert.id" uses ${trigger.id}, which only a stream with a "trigger" fills'],
+  ];
+  for (const [extra, problem] of cases) {
+    assert.deepEqual(problemsOf({ ...s, ...extra }), [problem], JSON.stringify(extra));
+  }
+  // grpc-web: the stream's own grpc-web rules apply too; the trigger names its own
+  assert.ok(problemsOf({ ...s, transport: 'grpc-web' }).includes('stream "s1": "trigger" cannot be used with "transport": "grpc-web" is not supported for scenario checks'));
+  // requests and teardown: the method's problem and the trigger's
+  assert.deepEqual(problemsOf({ ...s, teardown: [{}] }), [
+    'stream "s1": "trigger" cannot be used with "teardown": a trigger needs a server-streaming method',
+    'stream "s1": "teardown" needs a bidirectional method; WatchAlerts is server-streaming',
+  ]);
+  // the CLI stops with exit code 2 and the reason
+  const run = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'index.js'), '--once'], {
+    env: { ...process.env, CONFIG: tmpConfig({ addr: 'x:1', streams: [{ ...s, hold: { maxSilenceSeconds: 5 } }] }) }, encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(run.status, 2);
+  assert.match(run.stdout, /\\"trigger\\" cannot be used with \\"hold\\"/);
+});

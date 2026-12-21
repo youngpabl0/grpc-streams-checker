@@ -154,6 +154,25 @@ test('a scheduled stream starts at 0 the counters of every result and rule its c
   assert.deepEqual(await values('grpc_stream_frames_total'), []);
 });
 
+test('a scenario check: the match entries that recognise its frame never fail it; a cleanup starts both cleanup counters', async () => {
+  const l = { ...labels, stream: 'scenario' };
+  const s = {
+    name: 'scenario', trigger: { method: 'CreateAlert' }, cleanup: { method: 'DeleteAlert' }, expect: { match: { 'alert.id': '${trigger.id}' } },
+  };
+  assert.deepEqual(metrics.possibleOutcomes(s), { results: ['ok', 'timeout', 'insufficient_frames', 'error'], rules: [] });
+  assert.deepEqual(metrics.possibleOutcomes({ ...s, expect: { match: { 'alert.id': '${trigger.id}', type: 'created' } } }).rules, ['mismatch']);
+  const values = async () => (await metrics.cleanupTotal.get()).values.filter((v) => v.labels.stream === 'scenario').map((v) => [v.labels.result, v.value]);
+  metrics.startStreamSeries(l, s);
+  assert.deepEqual(await values(), [['ok', 0], ['error', 0]]);
+  metrics.recordCheck(l, result({ frames: 1, cleanups: [{ result: 'error', code: 'INTERNAL', error: 'x' }, { result: 'ok', code: null, error: null }] }));
+  assert.deepEqual(await values(), [['ok', 1], ['error', 1]]);
+  await metrics.removeStream(l);
+  assert.deepEqual(await values(), []);
+  metrics.startStreamSeries(l, { name: 'scenario' });
+  assert.deepEqual(await values(), [], 'no cleanup, no cleanup series');
+  await metrics.removeStream(l);
+});
+
 test('build info: one series, value 1, the version of package.json', async () => {
   const { version } = require('../package.json');
   const info = (await metrics.register.getSingleMetric('grpc_streams_checker_build_info').get()).values;

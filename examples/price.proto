@@ -1,7 +1,7 @@
 // Copyright 2026 Daniil Romashov
 // SPDX-License-Identifier: Apache-2.0
 //
-// A minimal example service with one RPC of each kind, used by
+// A minimal example service with RPCs of every kind, used by
 // streams.example.json. Replace with your own proto(s) to monitor real streams.
 
 syntax = "proto3";
@@ -21,6 +21,17 @@ service PriceService {
 
   // Unary: one request, one PriceTick in the answer.
   rpc GetPrice(PriceRequest) returns (PriceTick);
+
+  // Unary: create a price alert. Every open WatchAlerts stream gets an
+  // AlertEvent of type "created" carrying it.
+  rpc CreateAlert(CreateAlertRequest) returns (Alert);
+
+  // Unary: delete a price alert (NOT_FOUND for an unknown id).
+  rpc DeleteAlert(DeleteAlertRequest) returns (DeleteAlertResponse);
+
+  // Server-side stream of alert notifications: a "created" event per new
+  // alert and a "heartbeat" event every second.
+  rpc WatchAlerts(WatchAlertsRequest) returns (stream AlertEvent);
 }
 
 message PriceRequest {
@@ -42,4 +53,34 @@ message WatchRequest {
 message TickSummary {
   int32 count = 1;
   int64 ts = 2;
+}
+
+message CreateAlertRequest {
+  string symbol = 1;
+  double above = 2;
+  string note = 3; // free text, sent back in the alert
+}
+
+message Alert {
+  string id = 1; // set by the server
+  string symbol = 2;
+  double above = 3;
+  string note = 4;
+}
+
+message DeleteAlertRequest {
+  string id = 1;
+}
+
+message DeleteAlertResponse {
+  int32 remaining = 1; // alerts the server still holds
+}
+
+message WatchAlertsRequest {
+}
+
+message AlertEvent {
+  string type = 1; // "created" or "heartbeat"
+  Alert alert = 2; // set for "created"
+  int64 ts = 3;
 }

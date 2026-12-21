@@ -42,8 +42,9 @@ x-demo-server: &demo-server
 
 services:
   # Frames every 200 to 500 ms: always passes (btc_quotes, eth_quotes, btc_watch,
-  # btc_quotes_web through Envoy, and btc_price, a unary call answered in
-  # 200 to 500 ms).
+  # btc_quotes_web through Envoy, btc_price, a unary call answered in
+  # 200 to 500 ms, and alert_scenario, which creates an alert and waits for
+  # its event on WatchAlerts, then deletes it).
   demo-healthy:
     <<: *demo-server
     command: ["node", "examples/demo-server.js", "--jitter=300"]
@@ -64,9 +65,12 @@ services:
   # broken_quotes also holds a subscription open: its invalid frames count in
   # grpc_stream_hold_invalid_frames_total and fire GrpcStreamHoldInvalidFrames.
   # broken_price calls the unary GetPrice here: its answer is empty too.
+  # --drop-alerts: CreateAlert answers, but no "created" event reaches
+  # WatchAlerts (heartbeats do), so the scenario check lost_alerts ends with
+  # timeout; its cleanup still deletes every alert it made.
   demo-broken:
     <<: *demo-server
-    command: ["node", "examples/demo-server.js", "--broken"]
+    command: ["node", "examples/demo-server.js", "--broken", "--drop-alerts"]
 
   # Stream opens, no frames ever: silent_quotes has "maxFirstFrameMs": 1000,
   # so every check ends with slow_first_frame after 1 s; its held

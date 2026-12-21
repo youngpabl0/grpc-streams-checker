@@ -161,6 +161,28 @@
       "method": "GetPrice",
       "request": { "symbol": "ADAUSD" },
       "expect": { "fields": ["symbol", "price", "ts"] }
+    },
+    {
+      "name": "alert_scenario",
+      "proto": "examples/price.proto",
+      "package": "example.v1",
+      "service": "PriceService",
+      "method": "WatchAlerts",
+      "trigger": { "method": "CreateAlert", "request": { "symbol": "BTCUSD", "above": 100000, "note": "check ${CHECK_ID}" } },
+      "cleanup": { "method": "DeleteAlert", "request": { "id": "${trigger.id}" } },
+      "maxFirstFrameMs": 1000,
+      "expect": { "fields": ["ts"], "match": { "type": "created", "alert.id": "${trigger.id}", "alert.note": "check ${CHECK_ID}" } }
+    },
+    {
+      "name": "lost_alerts",
+      "addr": "demo-broken:50051",
+      "proto": "examples/price.proto",
+      "package": "example.v1",
+      "service": "PriceService",
+      "method": "WatchAlerts",
+      "trigger": { "method": "CreateAlert", "request": { "symbol": "ADAUSD", "above": 1, "note": "check ${CHECK_ID}" } },
+      "cleanup": { "method": "DeleteAlert", "request": { "id": "${trigger.id}" } },
+      "expect": { "match": { "type": "created", "alert.id": "${trigger.id}" } }
     }
   ]
 }

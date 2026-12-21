@@ -689,6 +689,43 @@ tests:
                 the last 10 minutes. The stream is up but the data is wrong;
                 correlate with recent deploys.
 
+  # A stream with a cleanup starts both cleanup counters at 0. "leaky" fails
+  # one cleanup at 5m: GrpcStreamCleanupFailing fires at once and resolves
+  # 10 minutes later; "tidy" only counts successful cleanups.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_cleanup_total{stream="leaky", method="WatchAlerts", addr="x:1", dc="dev", result="error"}'
+        values: '0x4 1x20'
+      - series: 'grpc_stream_cleanup_total{stream="tidy", method="WatchAlerts", addr="x:1", dc="dev", result="error"}'
+        values: '0x25'
+      - series: 'grpc_stream_cleanup_total{stream="tidy", method="WatchAlerts", addr="x:1", dc="dev", result="ok"}'
+        values: '0+1x25'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GrpcStreamCleanupFailing
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: GrpcStreamCleanupFailing
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamCleanupFailing
+              severity: warning
+              stream: leaky
+              method: WatchAlerts
+              addr: x:1
+              dc: dev
+              result: error
+            exp_annotations:
+              summary: 'Cleanup after the checks of gRPC stream leaky is failing'
+              description: >-
+                The cleanup call after a check of leaky on x:1 (dev) failed in
+                the last 10 minutes, so objects made by its trigger may be left
+                on the server. The checker log line "cleanup call failed" names
+                the gRPC status of each failure.
+      - eval_time: 16m
+        alertname: GrpcStreamCleanupFailing
+        exp_alerts: []
+
   # A checker started during an outage, with no history in Prometheus, every
   # 30 seconds. "outage" fails every check from the start: GrpcStreamDown
   # fires, while GrpcStreamErrorBudgetBurnSlow waits until the 1d window

@@ -5,6 +5,7 @@
 'use strict';
 
 const client = require('@prometheus-io/client');
+const { splitExpect } = require('./validate');
 
 const register = new client.Registry();
 client.collectDefaultMetrics({ register });
@@ -101,6 +102,14 @@ const probeSuccessRatio = new client.Gauge({
   registers: [register],
 });
 
+// Calls of a stream's "cleanup" after a scenario check (streams with a trigger).
+const cleanupTotal = new client.Counter({
+  name: 'grpc_stream_cleanup_total',
+  help: 'Cleanup calls after scenario checks, by result (ok|error); an error can leave the object the trigger made.',
+  labelNames: ['stream', 'method', 'addr', 'dc', 'endpoint', 'result'],
+  registers: [register],
+});
+
 // One series per stream (per endpoint with perEndpoint), its labels taken from
 // the last frame of the last passed check ("infoLabels" in the config).
 const lastFrameInfo = new client.Gauge({
@@ -127,7 +136,8 @@ const CHECK_RESULTS = ['ok', 'timeout', 'insufficient_frames', 'slow_first_frame
  * @return {{results: string[], rules: string[]}}
  */
 function possibleOutcomes(s) {
-  const expect = s.expect || {};
+  // With a trigger, the expect.match entries that recognise the check's frame never fail it.
+  const expect = s.trigger ? splitExpect(s.expect).rest : s.expect || {};
   const rules = [];
   if (expect.fields !== undefined) rules.push('missing_field');
   if (expect.match !== undefined) rules.push('mismatch');
@@ -146,7 +156,8 @@ function possibleOutcomes(s) {
 /**
  * Start the counters of a scheduled stream at 0: the check counter of every
  * result and the validation counter of every rule its config can produce, and
- * the frame counter. increase() then counts the first event of a series that
+ * the frame counter and, for a stream with a cleanup, the cleanup counter of
+ * both results. increase() then counts the first event of a series that
  * a scrape saw at 0. Adding 0 to a series that exists changes nothing, so a
  * config reload can call this again for a kept stream.
  *
@@ -158,6 +169,7 @@ function startStreamSeries(labels, s) {
   for (const result of results) checkTotal.inc({ ...labels, result }, 0);
   for (const rule of rules) validationFailTotal.inc({ ...labels, rule }, 0);
   framesTotal.inc(labels, 0);
+  if (s.cleanup) for (const result of ['ok', 'error']) cleanupTotal.inc({ ...labels, result }, 0);
 }
 
 // ---- held subscription (streams with `hold`) ---------------------------------
@@ -364,6 +376,7 @@ function recordCheck(labels, out) {
   else probeSuccessRatio.remove(labels);
   if (out.result === 'ok') lastSuccess.set(labels, Math.floor(Date.now() / 1000));
   if (out.result === 'ok' && out.info) setInfo(labels, { ...labels, ...out.info });
+  for (const c of out.cleanups || []) cleanupTotal.inc({ ...labels, result: c.result });
 }
 
 /** Make `series` the one info series of the stream (or endpoint) with `labels`. */
@@ -393,7 +406,7 @@ function removeInfoSeries(labels) {
 const STREAM_FAMILIES = [
   up, firstFrameSeconds, maxInterFrameGapSeconds, maxInterFrameMs, framesLastCheck, framesTotal, dataAgeSeconds, probeSuccessRatio, lastSuccess,
 ];
-const STREAM_FAMILIES_EXTRA_LABEL = [checkTotal, errorTotal, validationFailTotal];
+const STREAM_FAMILIES_EXTRA_LABEL = [checkTotal, errorTotal, validationFailTotal, cleanupTotal];
 
 /**
  * Remove the check series of one stream, or of one endpoint of it, from
@@ -488,6 +501,7 @@ module.exports = {
   framesLastCheck,
   framesTotal,
   validationFailTotal,
+  cleanupTotal,
   dataAgeSeconds,
   probeSuccessRatio,
   lastFrameInfo,

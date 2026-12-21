@@ -4,8 +4,8 @@ apiVersion: v2
 name: grpc-streams-checker
 description: Synthetic monitoring for gRPC streams, with Prometheus metrics and ready-made alert rules.
 type: application
-version: 0.14.0
-appVersion: "2.12.0"
+version: 0.15.0
+appVersion: "2.13.0"
 home: https://github.com/youngpabl0/grpc-streams-checker
 sources:
   - https://github.com/youngpabl0/grpc-streams-checker
@@ -27,19 +27,17 @@ annotations:
     - name: Source
       url: https://github.com/youngpabl0/grpc-streams-checker
     - name: Configuration
-      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.12.0/README.md#configuration
+      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.13.0/README.md#configuration
   artifacthub.io/changes: |
     - kind: added
-      description: Custom labels per stream ("labels", with defaults at the top level) on every per-stream series, the check log and the webhook body
+      description: Scenario checks, a "trigger" unary call once the stream is open and a pass when the frame about what it made arrives (${CHECK_ID} and ${trigger.<field>} recognise that frame), with an optional "cleanup" call after every check
     - kind: added
-      description: Opt-in grpc_stream_last_frame_info with labels taken from the last frame of the last passed check ("infoLabels"), one series per stream
-    - kind: added
-      description: prometheusRule.extraLabels adds custom labels to the by clauses of the rules that sum series, so their alerts keep them
+      description: grpc_stream_cleanup_total by result and the alert GrpcStreamCleanupFailing for cleanups that fail
     - kind: changed
-      description: Runs application version 2.12.0
+      description: Runs application version 2.13.0
   artifacthub.io/images: |
     - name: grpc-streams-checker
-      image: ghcr.io/youngpabl0/grpc-streams-checker:2.12.0
+      image: ghcr.io/youngpabl0/grpc-streams-checker:2.13.0
       platforms:
         - linux/amd64
         - linux/arm64

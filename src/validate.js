@@ -62,6 +62,40 @@ function dig(obj, dotted) {
   return dotted.split('.').reduce((node, key) => (node == null ? undefined : node[key]), obj);
 }
 
+// ${NAME} in the requests of a trigger and a cleanup, and in expect.match of
+// a stream with a trigger: CHECK_ID (a random id made for each check),
+// trigger.<dotted.path> (a field of the trigger's response) or, in the
+// requests only, an environment variable.
+const PLACEHOLDER = /\$\{([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)\}/g;
+
+/** The names of the placeholders in `value` (strings at any depth), in order. */
+function placeholders(value) {
+  if (typeof value === 'string') return [...value.matchAll(PLACEHOLDER)].map((m) => m[1]);
+  if (value && typeof value === 'object') return Object.values(value).flatMap(placeholders);
+  return [];
+}
+
+/** True for a placeholder only a scenario check fills: CHECK_ID or trigger.<path>. */
+const isScenarioName = (name) => name === 'CHECK_ID' || name.startsWith('trigger.');
+
+/**
+ * The `expect` of a stream with a trigger in two: `identity`, the
+ * expect.match entries with CHECK_ID or a trigger field, which tell the
+ * check's own frame from the other traffic on the stream, and `rest`, every
+ * other rule, which that frame must then pass.
+ */
+function splitExpect(expect = {}) {
+  const identity = {};
+  const restMatch = {};
+  for (const [field, v] of Object.entries(expect.match || {})) {
+    (placeholders(v).some(isScenarioName) ? identity : restMatch)[field] = v;
+  }
+  const rest = { ...expect };
+  delete rest.match;
+  if (Object.keys(restMatch).length) rest.match = restMatch;
+  return { identity: { match: identity }, rest };
+}
+
 // Longest value of an info label; a longer one is cut to this many characters.
 const MAX_INFO_VALUE_LENGTH = 100;
 
@@ -87,5 +121,5 @@ function infoValues(frame, infoLabels) {
 }
 
 module.exports = {
-  validateFrame, dig, infoValues, MAX_INFO_VALUE_LENGTH,
+  validateFrame, dig, infoValues, MAX_INFO_VALUE_LENGTH, PLACEHOLDER, placeholders, isScenarioName, splitExpect,
 };

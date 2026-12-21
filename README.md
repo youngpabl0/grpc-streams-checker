@@ -43,7 +43,8 @@ For every stream in your config, on every run, the checker:
    or [over grpc-web](#grpc-web-checks) like a browser; a
    [bidirectional or client-side stream](#bidirectional-and-client-streaming-checks) also gets the
    request frames you configure; a [unary method](#unary-checks) gets one request and its one
-   response is checked like a frame;
+   response is checked like a frame; a [scenario check](#scenario-checks) also makes a unary call
+   once the stream is open and waits for the frame about what that call made;
 3. **collects `minFrames` frames** (default 1; set 3 to 5 to verify *sustained* flow, not just a first burp)
    within the time budget, measuring time-to-first-frame and the largest inter-frame gap, and
    [enforcing limits on both](#timing-and-content-assertions) if you set them;
@@ -116,7 +117,7 @@ docker compose up --build
 | Checker metrics | <http://localhost:4777/metrics> |
 | Metrics of the checker with short-lived tokens | <http://localhost:4778/metrics> |
 
-The stack checks fourteen streams: four healthy (`btc_quotes` and `eth_quotes`, the bidirectional
+The stack checks sixteen streams: four healthy (`btc_quotes` and `eth_quotes`, the bidirectional
 `btc_watch`, and `btc_quotes_web` over grpc-web through Envoy), two [unary](#unary-checks) calls of
 `GetPrice` (`btc_price` passes, `broken_price` gets an empty answer: `validation_failed`), one quiet but healthy
 (`quiet_quotes`: a frame every 2 seconds, configured with [`expectedGapMs`](#timing-and-content-assertions)
@@ -135,6 +136,10 @@ fires `GrpcStreamDown` for its `endpoint` alone; its
 `grpc_stream_last_frame_info`. `btc_quotes` and `silent_quotes` carry the
 [custom label](#custom-labels) `team="pricing"`, which reaches the `GrpcStreamDown` alert of
 `silent_quotes`.
+Two [scenario checks](#scenario-checks) create an alert with `CreateAlert` and wait for its event
+on `WatchAlerts`, then delete it: `alert_scenario` passes; `lost_alerts` runs against a server that
+drops the events, so every check ends with `timeout` while its cleanup still deletes the alert
+(the `demo-broken` log shows `alert alert-N deleted, 0 held`).
 Two more streams also hold a subscription open ([`hold`](#long-lived-subscription-hold)): `stalling_quotes`, whose server
 sends frames for 20 seconds and then keeps every stream open and silent, so each check passes while
 the held stream is reset by `silence` about every 26 seconds and `GrpcStreamHoldResetting` fires
@@ -189,6 +194,8 @@ the variable at the top).
       // "requests": [{...}, {...}],       // instead of "request": frames for a bidirectional or client stream
       // "requestDelayMs": 500,            // pause between the "requests" frames
       // "teardown": [{...}],              // bidirectional: frames sent before the half-close
+      // "trigger": { "method": "CreateAlert", "request": {...} }, // a call that must cause a frame, see "Scenario checks"
+      // "cleanup": { "method": "DeleteAlert", "request": { "id": "${trigger.id}" } }, // undoes it after the check
       // "transport": "grpc-web",          // call through a grpc-web proxy over HTTP (default "grpc")
       "minFrames": 3,                      // per-stream override
       "timeoutMs": 10000,                  // per-stream override
@@ -338,6 +345,100 @@ the method in the schema (the `.proto` file or server reflection); nothing in th
   `minFrames` above 1 is an error there too.
 
 Try it: the demo server serves `GetPrice`, and `streams.example.json` checks it (`price_quote`).
+
+### Scenario checks
+
+A notification stream is quiet until something happens: a check that only waits for frames
+cannot tell a healthy stream from a broken one. A scenario check makes it happen and waits for the
+result. With a `trigger`, once the stream is open the checker makes one unary call (create an
+alert, place a test order) and passes when the frame about what that call made arrives on the
+stream within the budget. A `cleanup` call undoes it after the check.
+
+```json
+{
+  "name": "alert_scenario",
+  "proto": "examples/price.proto",
+  "package": "example.v1",
+  "service": "PriceService",
+  "method": "WatchAlerts",
+  "trigger": {
+    "method": "CreateAlert",
+    "request": { "symbol": "BTCUSD", "above": 100000, "note": "check ${CHECK_ID}" }
+  },
+  "cleanup": { "method": "DeleteAlert", "request": { "id": "${trigger.id}" } },
+  "maxFirstFrameMs": 1000,
+  "expect": {
+    "fields": ["ts"],
+    "match": { "type": "created", "alert.id": "${trigger.id}", "alert.note": "check ${CHECK_ID}" }
+  }
+}
+```
+
+- `trigger` and `cleanup` are unary calls: `method` (required), `request`, and optionally
+  `service`, `package` (default: the stream's), `addr` (default: the stream's target, and with
+  [`perEndpoint`](#every-replica-on-its-own-perendpoint) the stream's endpoint, so each replica both
+  takes the call and delivers the frame; with its own `addr` the call goes there, for example
+  through a balancer while the stream is checked replica by replica) and `proto` (default: the
+  stream's `proto`; without one, [server reflection](#server-reflection-no-proto-files) of the
+  call's target). The stream's TLS setting and [`auth`](#short-lived-tokens), a token source
+  included, apply to both calls.
+- Placeholders: `${CHECK_ID}` is a random id the checker makes for each check (each probe with
+  `probesPerRun`); `${trigger.<field>}` is a field of the trigger's response, a dotted path such as
+  `${trigger.alert.id}`; any other `${NAME}` in a request is an environment variable, as in `auth`.
+  `trigger.request` takes `${CHECK_ID}` and environment variables, `cleanup.request` all three,
+  and `expect.match` `${CHECK_ID}` and trigger fields. A value that is only `${trigger.<field>}`
+  keeps the field's type (a number, a boolean, a message); inside text it is put in as text. A
+  trigger field that is missing or empty in the response fails the check with `result="error"`
+  (in a cleanup request: the cleanup fails).
+- When the stream is open: when the server sends its response headers, or the first frame, or
+  `trigger.delayMs` after the call starts (default 1000 ms), whichever comes first. A server that
+  sends its headers once it has registered the subscription (`call.sendMetadata()` in grpc-js,
+  `SendHeader` in Go) lets the trigger go out at once. Without that, set `trigger.delayMs` to the
+  time the server needs to register a new subscriber; it must be below the check budget.
+- Which frame counts: the `expect.match` entries with `${CHECK_ID}` or a trigger field recognise
+  the frame about what the trigger made; at least one is required. Every other frame (heartbeats,
+  events of other clients) is ignored, not a validation failure. The frame that matches them must
+  then pass the rest of `expect` (`fields`, the other `match` entries, `range`) and `freshness`,
+  else `result="validation_failed"` or `stale`. Frames before the trigger went out are never
+  counted; a frame that comes while the trigger is in flight is kept and judged once it answers.
+  `/regex/` values cannot hold placeholders.
+- Results: `ok`; `error` when the trigger fails, with its gRPC status in `code` and a message
+  like `trigger PriceService/CreateAlert failed: 14 UNAVAILABLE: ...`, or does not answer within
+  the budget (`DEADLINE_EXCEEDED`); `timeout` when no matching frame comes within `timeoutMs`,
+  with a message that says whether the stream sent nothing after the trigger
+  (`... the stream sent no frame after the trigger (check id ...)`) or sent other frames only
+  (`... none of the 4 frames after the trigger matched (check id ...)`); `slow_first_frame`
+  with `maxFirstFrameMs`, which here limits the time from the trigger's answer to the matching
+  frame. The time to first frame (`grpc_stream_first_frame_duration_seconds`, `firstFrameMs` in
+  the log) is that time too, 0 for a frame that came before the answer. `frames` is 1 for a passed
+  check; ignored frames are not counted in `frames` or `grpc_stream_frames_total`.
+- Cleanup: made after every check whose trigger answered, pass or fail, timeouts included, with
+  the same placeholders, and only then does the check end. A check that ends while the trigger is
+  still in flight waits for its answer and cleans up if it answered. `cleanup.timeoutMs` (default
+  5000) bounds the call. A failed cleanup does not change the result: it is logged at level 40
+  (`cleanup call failed, the object made by the trigger may be left`, with `code` and `error`),
+  counted in `grpc_stream_cleanup_total{result="error"}` and fires `GrpcStreamCleanupFailing`.
+  A trigger that runs out of time may still have made its object, and the checker never learns
+  its id: put `${CHECK_ID}` in the trigger request to find such leftovers. On SIGTERM or SIGINT
+  the checker ends the scenario checks in progress and makes their cleanups before it exits
+  (a trigger still in flight is waited for, within the check budget); keep the shutdown grace
+  period, 30 seconds by default in Kubernetes, above the budget plus `cleanup.timeoutMs`.
+- What works with a trigger: `maxFirstFrameMs`, `expect` (`fields`, `match`, `range`),
+  `freshness`, `infoLabels` (from the matching frame), `labels`, `probesPerRun` (every probe its
+  own trigger, check id and cleanup), `perEndpoint`, `reflection`, `auth`, `intervalSeconds`,
+  `timeoutMs`. The global `minFrames` does not apply. Config errors (exit code 2, naming the
+  stream and the setting): a stream method that is not server-streaming, a trigger or cleanup
+  method that is not unary (both caught at startup when the `proto` file names them, else at the
+  check), `hold`, `"transport": "grpc-web"`, `requests`, `teardown`, a per-stream `minFrames` above
+  1, `maxGapMs`, `expectedGapMs`, `expect.changes`, an unknown setting in `trigger` or `cleanup`,
+  `cleanup` without `trigger`, `${trigger.<field>}` in `trigger.request`, `${CHECK_ID}` or a
+  trigger field in the stream's own `request` or in `expect.match` of a stream without a trigger.
+
+Try it: the demo server serves `CreateAlert`, `DeleteAlert` and `WatchAlerts` (a `created` event per
+new alert, a `heartbeat` every second), and `streams.example.json` checks them (`alert_scenario`).
+`node examples/demo-server.js --drop-alerts` answers `CreateAlert` but sends no event: the check
+ends with `slow_first_frame` (`timeout` without `maxFirstFrameMs`), and the server's log shows
+every alert deleted again.
 
 ### grpc-web checks
 
@@ -646,7 +747,7 @@ series of a stream, so Alertmanager can route its alerts and dashboards can filt
 - The [check log line and the webhook body](#check-log-and-state-webhook) carry them under
   `labels`.
 - Alerts: the shipped rules that look at one series (`GrpcStreamDown`, `GrpcStreamPayloadInvalid`,
-  `GrpcStreamDataStale`, `GrpcStreamErrors`, `GrpcStreamStuttering`, `GrpcStreamHoldNotDelivering`,
+  `GrpcStreamDataStale`, `GrpcStreamErrors`, `GrpcStreamCleanupFailing`, `GrpcStreamStuttering`, `GrpcStreamHoldNotDelivering`,
   `GrpcStreamNoRecentSuccess`, `GrpcStreamSeriesAbsent`) keep every label as it is. The rules that
   sum series by stream (`GrpcStreamFirstFrameSlow`, `GrpcStreamHoldResetting`,
   `GrpcStreamHoldInvalidFrames`, the error budget recording rules and alerts) keep only the labels
@@ -734,6 +835,10 @@ same fields, `null` where the check measured nothing:
 | `failedRule`, `error` | the failed payload rule and the error message |
 | `probes`, `probesOk` | probes in the check and how many passed ([`probesPerRun`](#several-probes-per-run) above 1) |
 | `labels` | the stream's [custom labels](#custom-labels), only for a stream that has any |
+
+A [scenario check](#scenario-checks) whose cleanup call fails also writes a line at level 40,
+`msg` `cleanup call failed, the object made by the trigger may be left`, with the stream's labels,
+`code` and `error`.
 
 With a top-level `webhook` the checker also POSTs a JSON body when a stream changes state, so a
 chat or paging tool hears about it without Prometheus in the path:
@@ -1040,7 +1145,9 @@ When a stream is scheduled (at startup, or added by a config reload), its counte
 with `maxGapMs`, `validation_failed` with `expect` or `freshness`, `stale` with `freshness`),
 `grpc_stream_validation_fail_total` for every rule it can fail (`missing_field` with
 `expect.fields`, `mismatch` with `expect.match`, `out_of_range` with `expect.range`, `frozen` with
-`expect.changes`, `invalid_timestamp` with `freshness`), and `grpc_stream_frames_total`. A scrape
+`expect.changes`, `invalid_timestamp` with `freshness`), `grpc_stream_frames_total`, and for a
+[scenario check](#scenario-checks) with a `cleanup` `grpc_stream_cleanup_total` for `ok` and
+`error`. A scrape
 sees the 0 before the first event, so `increase()` and the alerts built on it count the first stale
 or invalid check after a restart. The only event this cannot cover is one in the very first check,
 if it ends before the first scrape. `grpc_stream_error_total{code}` does not start at 0: gRPC has 17
@@ -1073,6 +1180,7 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 | `grpc_stream_frames_total` | counter | frames received, ever (all probes of a check); starts at 0 |
 | `grpc_stream_validation_fail_total{rule}` | counter | checks that failed payload validation, by the rule that failed: `missing_field`/`mismatch`/`out_of_range`/`frozen`/`invalid_timestamp`; the rules the stream's config sets start at 0 |
 | `grpc_stream_data_age_seconds` | gauge | largest age of the data in the frames of the last check (streams with a `freshness` rule); absent after a check that measured no data age |
+| `grpc_stream_cleanup_total{result}` | counter | cleanup calls after [scenario checks](#scenario-checks), `ok`/`error`; an error can leave the object the trigger made; both start at 0; only for streams with a `cleanup` |
 | `grpc_stream_probe_success_ratio` | gauge | share of the probes of the last check that passed, 0 to 1; only for streams with [`probesPerRun`](#several-probes-per-run) above 1 |
 | `grpc_stream_hold_resets_total{reason}` | counter | resets of the [held subscription](#long-lived-subscription-hold) after it delivered frames: `silence`/`ended`/`error`; all three start at 0 |
 | `grpc_stream_hold_duration_seconds` | histogram | how long the held subscription lived before each reset |
@@ -1090,7 +1198,7 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 ## Alerting
 
 Ready-made Prometheus rules ship in
-[`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): thirteen threshold
+[`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): fourteen threshold
 alerts with severities, `for:` windows, and runbook-style descriptions, plus two error budget alerts
 and the recording rules they use, copy-paste compatible with plain Prometheus `rule_files:` and with
 a prometheus-operator `PrometheusRule`.
@@ -1098,7 +1206,7 @@ a prometheus-operator `PrometheusRule`.
 The two kinds of alerts answer different questions:
 
 - **Threshold alerts** (`GrpcStreamDown`, `GrpcStreamFirstFrameSlow`, `GrpcStreamStuttering`,
-  `GrpcStreamPayloadInvalid`, `GrpcStreamDataStale`, `GrpcStreamErrors`,
+  `GrpcStreamPayloadInvalid`, `GrpcStreamDataStale`, `GrpcStreamErrors`, `GrpcStreamCleanupFailing`,
   `GrpcStreamHoldResetting`, `GrpcStreamHoldInvalidFrames`, `GrpcStreamHoldNotDelivering`,
   `GrpcStreamNoRecentSuccess`,
   `GrpcStreamsCheckerDead`, `GrpcStreamsCheckerAuthTokenRefreshFailing`,
@@ -1161,6 +1269,11 @@ does. With a silent stream and `maxSilenceSeconds: 10` the gauge reaches 3 after
 and the alert fires 2 minutes after the first rule evaluation that sees it; with a target that refuses connections the attempts fail at once and the
 backoff (1, 2, 4 s) reaches 3 within seconds. The periodic check of the same stream usually fires
 `GrpcStreamDown` too.
+
+`GrpcStreamCleanupFailing` (warning) watches [scenario checks](#scenario-checks) with a `cleanup`:
+`increase(grpc_stream_cleanup_total{result="error"}[10m]) > 0`, so it fires at the first rule
+evaluation after a failed cleanup and resolves 10 minutes after the last one. A failed cleanup
+does not fail the check, so this alert is where an object left on the server shows.
 
 `GrpcStreamsCheckerAuthTokenRefreshFailing` (warning) watches the
 [token source](#short-lived-tokens): fetches failed in the last 10 minutes and none succeeded, for
@@ -1307,7 +1420,7 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
 
 Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
 and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.14.0 -f my-values.yaml`.
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.15.0 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.

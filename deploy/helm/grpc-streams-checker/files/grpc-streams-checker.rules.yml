@@ -138,6 +138,24 @@ groups:
             credentials expired; DEADLINE_EXCEEDED means the call never completed.
 
       # ------------------------------------------------------------------
+      # Scenario checks (streams with "trigger" and "cleanup"): a cleanup
+      # call failed, so an object made by the trigger may be left on the
+      # server. The series exist only for streams with a cleanup; a failed
+      # cleanup does not fail the check, so this is the alert that shows it.
+      # ------------------------------------------------------------------
+      - alert: GrpcStreamCleanupFailing
+        expr: increase(grpc_stream_cleanup_total{result="error"}[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Cleanup after the checks of gRPC stream {{ $labels.stream }} is failing'
+          description: >-
+            The cleanup call after a check of {{ $labels.stream }} on {{ $labels.addr }}{{ with $labels.endpoint }} (endpoint {{ . }}){{ end }} ({{ $labels.dc }})
+            failed in the last 10 minutes, so objects made by its trigger may
+            be left on the server. The checker log line "cleanup call failed"
+            names the gRPC status of each failure.
+
+      # ------------------------------------------------------------------
       # Long-lived subscribers lose their data: the subscription the checker
       # holds open (streams with "hold") delivered frames and then went
       # silent or was cut, 3 times or more in 30 minutes, while fresh streams

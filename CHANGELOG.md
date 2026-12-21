@@ -5,6 +5,77 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.13.0] - 2026-12-21
+
+### Added
+- Scenario checks: a server-streaming stream with a `"trigger"` makes one
+  unary call once the stream is open (`{ "method", "request" }`, optional
+  `"service"`, `"package"`, `"addr"`, `"proto"` and `"delayMs"`) and
+  passes when the frame about what that call made arrives within the
+  budget. "Open" means the server sent its response headers or a first
+  frame, or `trigger.delayMs` (default 1000 ms) passed since the call
+  started, whichever comes first.
+- Placeholders: `${CHECK_ID}`, a random id per check (per probe), and
+  `${trigger.<field>}`, a field of the trigger's response, in
+  `trigger.request` (`${CHECK_ID}` and environment variables),
+  `cleanup.request` and `expect.match`. The `expect.match` entries with
+  them recognise the check's frame; every other frame on the stream is
+  ignored, and the matching frame must pass the rest of `expect` and
+  `freshness`. A value that is only `${trigger.<field>}` keeps the field's
+  type.
+- `"cleanup"`: one unary call of the same shape after every check whose
+  trigger answered, pass or fail, timeouts included (a check that ends
+  while the trigger is in flight waits for its answer), with
+  `cleanup.timeoutMs` (default 5000). A failed cleanup does not change the
+  result: it is logged at warn level (`cleanup call failed, the object
+  made by the trigger may be left`) and counted in the new
+  `grpc_stream_cleanup_total{result="ok|error"}`, which starts at 0 for
+  streams with a cleanup. On SIGTERM or SIGINT the checker ends the
+  scenario checks in progress and makes their cleanups before it exits.
+- Alert `GrpcStreamCleanupFailing` (warning): a cleanup failed in the
+  last 10 minutes.
+- Results of a scenario check use the existing values: `error` when the
+  trigger fails, with its gRPC status in `code` and the message
+  `trigger <Service>/<Method> failed: ...`; `timeout` when no matching
+  frame comes, with a message that tells a stream that sent nothing after
+  the trigger from one that sent only other frames, and the check id;
+  `slow_first_frame` with `maxFirstFrameMs`, which limits the time from
+  the trigger's answer to the matching frame. That time is the time to
+  first frame of the check (`grpc_stream_first_frame_duration_seconds`).
+- `probesPerRun` (every probe its own trigger, check id and cleanup),
+  `perEndpoint` (trigger and cleanup go to the stream's endpoint unless
+  they set their own `addr`), server reflection, `auth` with
+  `tokenSource`, `labels` and `infoLabels` work with a trigger.
+- Demo: `CreateAlert`, `DeleteAlert` and `WatchAlerts` (a `created`
+  event per new alert, a heartbeat every second) in
+  `examples/price.proto` and the demo server, whose new flag
+  `--drop-alerts` answers `CreateAlert` without sending the event. The
+  quick start config checks `alert_scenario`; the compose demo also
+  checks `lost_alerts` against a server that drops the events. README
+  section "Scenario checks".
+
+### Changed
+- Config validation: `trigger` needs a server-streaming method and
+  `trigger` and `cleanup` unary ones (checked at startup when the proto
+  file names them, else at the check); `hold`, `"transport": "grpc-web"`,
+  `requests`, `teardown`, a per-stream `minFrames` above 1, `maxGapMs`,
+  `expectedGapMs` and `expect.changes` cannot be used with a trigger; an
+  unknown setting in `trigger` or `cleanup`, `cleanup` without `trigger`,
+  a trigger without an `expect.match` entry that recognises its frame,
+  `trigger.delayMs` not below the budget, `${trigger.<field>}` in
+  `trigger.request`, a placeholder in a `/regex/` match, in the stream's
+  own `request`, or in `expect.match` of a stream without a trigger stop
+  the checker with exit code 2 and name the stream.
+- Helm chart 0.15.0 with appVersion 2.13.0; the chart README now names
+  its 0.15.x line (it still said 0.13.x).
+
+### Upgrading
+- Nothing changes for a config without `trigger`: no metric, label, alert
+  or log field is renamed or removed and no port changed.
+- An `expect.match` value that contains `${CHECK_ID}` or
+  `${trigger.<field>}` was compared literally before; it is now a config
+  error on a stream without a trigger.
+
 ## [2.12.0] - 2026-12-21
 
 ### Added

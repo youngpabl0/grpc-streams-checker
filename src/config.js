@@ -10,8 +10,9 @@ const { URL } = require('node:url');
 const { UNITS } = require('./freshness');
 const { expandEnv } = require('./auth');
 const {
-  splitTarget, methodKind, methodProblems, protoMethod,
+  splitTarget, methodKind, methodProblems, protoMethod, callDef, callProblem, TRIGGER_DELAY_MS,
 } = require('./checker');
+const { placeholders, isScenarioName } = require('./validate');
 
 // `proto` is required unless the stream resolves its schema through server reflection.
 const REQUIRED_STREAM_FIELDS = ['name', 'package', 'service', 'method'];
@@ -157,6 +158,101 @@ function authProblems(auth, env) {
   return problems;
 }
 
+// The settings of a stream's "trigger" and "cleanup" (scenario checks).
+const CALL_KEYS = {
+  trigger: ['service', 'package', 'method', 'request', 'addr', 'proto', 'delayMs'],
+  cleanup: ['service', 'package', 'method', 'request', 'addr', 'proto', 'timeoutMs'],
+};
+
+/**
+ * Problems of the "trigger" or "cleanup" (`what`) of stream `s`: its
+ * settings, the placeholders of its request, and, when the proto file names
+ * the method, that the method is unary.
+ */
+function callProblems(tag, what, s, includeDirs, budgetMs) {
+  const spec = s[what];
+  if (!isObject(spec)) return [`${tag}: "${what}" must be an object like { "method": "CreateAlert", "request": { ... } }`];
+  const problems = [];
+  const unknown = Object.keys(spec).filter((k) => !CALL_KEYS[what].includes(k));
+  if (unknown.length) problems.push(`${tag}: "${what}": unknown setting ${unknown.map((k) => `"${k}"`).join(', ')}`);
+  if (typeof spec.method !== 'string' || !spec.method) problems.push(`${tag}: "${what}" needs "method", the name of a unary method`);
+  for (const key of ['service', 'package', 'addr', 'proto']) {
+    if (spec[key] !== undefined && (typeof spec[key] !== 'string' || !spec[key])) problems.push(`${tag}: ${what}.${key} must be a non-empty string`);
+  }
+  if (spec.request !== undefined && !isObject(spec.request)) problems.push(`${tag}: ${what}.request must be a message (a JSON object)`);
+  if (typeof spec.proto === 'string' && spec.proto && !fs.existsSync(path.resolve(spec.proto))) {
+    problems.push(`${tag}: ${what}.proto file not found: ${path.resolve(spec.proto)}`);
+  }
+  for (const key of ['delayMs', 'timeoutMs']) {
+    const problem = spec[key] === undefined ? null : numberProblem(spec[key], false, MAX_TIMER_MS);
+    if (problem) problems.push(`${tag}: ${what}.${key} ${problem}, got ${JSON.stringify(spec[key])}`);
+  }
+  if (what === 'trigger') {
+    const delayMs = typeof spec.delayMs === 'number' ? spec.delayMs : TRIGGER_DELAY_MS;
+    if (delayMs >= budgetMs) {
+      problems.push(`${tag}: trigger.delayMs ${delayMs}${spec.delayMs === undefined ? ' (the default)' : ''} must be below the ${budgetMs} ms check budget ("timeoutMs")`);
+    }
+    const own = placeholders(spec.request).filter((n) => n.startsWith('trigger.'));
+    if (own.length) problems.push(`${tag}: trigger.request cannot use \${${own[0]}}: the trigger has no response yet`);
+  }
+  // The method's kind, when its proto file names it (else left to the checks, like the stream's own).
+  const def = callDef(spec, s);
+  const named = [def.package, def.service, def.method].every((v) => typeof v === 'string' && v);
+  if (!def.reflection && named && typeof def.proto === 'string' && fs.existsSync(path.resolve(def.proto))) {
+    let method;
+    let loaded = true;
+    try { method = protoMethod(def, includeDirs); } catch { loaded = false; }
+    const problem = loaded ? callProblem(what, def, method) : null;
+    if (problem) problems.push(`${tag}: ${problem}`);
+  }
+  return problems;
+}
+
+/**
+ * Problems of a scenario check (a stream with "trigger"): the trigger and
+ * cleanup calls, and the settings a trigger cannot work with. Without a
+ * trigger, a "cleanup" or a ${CHECK_ID} or ${trigger.<path>} in expect.match
+ * is an error too.
+ */
+function scenarioProblems(tag, s, includeDirs, budgetMs) {
+  const expect = isObject(s.expect) ? s.expect : {};
+  const match = isObject(expect.match) ? expect.match : {};
+  const scenarioIn = (v) => placeholders(v).filter(isScenarioName);
+  const identity = Object.keys(match).filter((field) => scenarioIn(match[field]).length);
+  if (s.trigger === undefined) {
+    const problems = [];
+    if (s.cleanup !== undefined) problems.push(`${tag}: "cleanup" needs a "trigger" (it undoes what the trigger made)`);
+    if (identity.length) problems.push(`${tag}: expect.match."${identity[0]}" uses \${${scenarioIn(match[identity[0]])[0]}}, which only a stream with a "trigger" fills`);
+    return problems;
+  }
+  const problems = callProblems(tag, 'trigger', s, includeDirs, budgetMs);
+  if (s.cleanup !== undefined) problems.push(...callProblems(tag, 'cleanup', s, includeDirs, budgetMs));
+  if (!identity.length) {
+    problems.push(`${tag}: "trigger" needs an expect.match entry with \${CHECK_ID} or \${trigger.<field>} (like "alert.id": "\${trigger.id}") to recognise its frame among the other frames of the stream`);
+  }
+  for (const field of identity) {
+    const v = match[field];
+    if (typeof v === 'string' && v.length > 2 && v.startsWith('/') && v.endsWith('/')) {
+      problems.push(`${tag}: expect.match."${field}" is a regex; \${CHECK_ID} and \${trigger.<field>} go only into plain values`);
+    }
+  }
+  const inRequest = scenarioIn(s.request);
+  if (inRequest.length) problems.push(`${tag}: "request" cannot use \${${inRequest[0]}}: placeholders are filled in trigger.request, cleanup.request and expect.match`);
+  for (const [key, set, why] of [
+    ['hold', s.hold !== undefined, 'a held subscription has no trigger to recognise frames by'],
+    ['transport', s.transport === 'grpc-web', '"grpc-web" is not supported for scenario checks'],
+    ['requests', s.requests !== undefined, 'a trigger needs a server-streaming method'],
+    ['teardown', s.teardown !== undefined, 'a trigger needs a server-streaming method'],
+    ['minFrames', typeof s.minFrames === 'number' && s.minFrames > 1, 'the check waits for one matching frame'],
+    ['maxGapMs', s.maxGapMs !== undefined, 'the check waits for one matching frame and compares no frames'],
+    ['expectedGapMs', s.expectedGapMs !== undefined, 'the check waits for one matching frame and compares no frames'],
+    ['expect.changes', expect.changes !== undefined, 'the check waits for one matching frame and compares no frames'],
+  ]) {
+    if (set) problems.push(`${tag}: "trigger" cannot be used with "${key}": ${why}`);
+  }
+  return problems;
+}
+
 /**
  * Load and validate the checker config. Fails fast with a precise message:
  * a typo in the config should kill startup, not surface as a cryptic
@@ -238,9 +334,11 @@ function loadConfig(configPath, env = process.env) {
       try { method = protoMethod(s, cfg.protoIncludeDirs); } catch { method = undefined; }
     }
     const oneResponse = Boolean(method) && !method.responseStream;
+    // A scenario check (trigger) waits for one matching frame, like a call with one response.
+    const oneFrame = oneResponse || s.trigger !== undefined;
     // expectedGapMs, the normal time between two frames, derives the limits the stream does not set.
     const derivedFirst = s.expectedGapMs !== undefined && s.maxFirstFrameMs === undefined;
-    if (!oneResponse && numberProblem(s.expectedGapMs, false, MAX_TIMER_MS) === null && Number.isInteger(minFrames) && minFrames >= 2) {
+    if (!oneFrame && numberProblem(s.expectedGapMs, false, MAX_TIMER_MS) === null && Number.isInteger(minFrames) && minFrames >= 2) {
       if (s.maxGapMs === undefined) s.maxGapMs = 1.5 * s.expectedGapMs;
       if (s.maxFirstFrameMs === undefined) s.maxFirstFrameMs = cfg.firstFrameTimeoutMs;
       if (s.timeoutMs === undefined && typeof s.maxGapMs === 'number' && typeof s.maxFirstFrameMs === 'number') {
@@ -302,7 +400,7 @@ function loadConfig(configPath, env = process.env) {
     if (typeof s.maxFirstFrameMs === 'number' && s.maxFirstFrameMs >= budgetMs) {
       problems.push(`${tag}: "maxFirstFrameMs" ${s.maxFirstFrameMs} must be below the ${budgetMs} ms check budget ("timeoutMs"), or a slow first frame ends as a timeout${derivedFirst ? ' (with "expectedGapMs" it is "firstFrameTimeoutMs" unless set)' : ''}`);
     }
-    if (!oneResponse && typeof s.maxGapMs === 'number' && Number.isInteger(minFrames) && minFrames >= 2) {
+    if (!oneFrame && typeof s.maxGapMs === 'number' && Number.isInteger(minFrames) && minFrames >= 2) {
       const first = typeof s.maxFirstFrameMs === 'number' ? s.maxFirstFrameMs : 0;
       const needMs = first + (minFrames - 1) * s.maxGapMs;
       if (budgetMs < needMs) {
@@ -319,7 +417,7 @@ function loadConfig(configPath, env = process.env) {
       problems.push(`${tag}: expect.changes must be a non-empty array of field paths like ["seq", "ts"]`);
     }
     for (const [key, set] of [['maxGapMs', s.maxGapMs !== undefined], ['expectedGapMs', s.expectedGapMs !== undefined], ['expect.changes', changes !== undefined]]) {
-      if (set && minFrames < 2 && !oneResponse) {
+      if (set && minFrames < 2 && !oneFrame) {
         problems.push(`${tag}: "${key}" compares frames with each other and needs "minFrames" of 2 or more, got ${minFrames}`);
       }
     }
@@ -359,6 +457,7 @@ function loadConfig(configPath, env = process.env) {
       }
     }
     // hold: one long-lived subscription next to the checks, server-streaming methods only.
+    problems.push(...scenarioProblems(tag, s, cfg.protoIncludeDirs, budgetMs));
     if (s.hold !== undefined) {
       const h = s.hold;
       if (!isObject(h) || Object.keys(h).some((k) => k !== 'maxSilenceSeconds')) {

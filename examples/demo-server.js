@@ -7,7 +7,9 @@
  *
  *   node examples/demo-server.js          # serves PriceService on :50051: PriceStream
  *                                         # (server stream), WatchPrices (bidirectional),
- *                                         # RecordTicks (client stream), GetPrice (unary)
+ *                                         # RecordTicks (client stream), GetPrice (unary),
+ *                                         # CreateAlert / DeleteAlert (unary) and
+ *                                         # WatchAlerts (server stream of alert events)
  *   cp streams.example.json streams.json
  *   node src/index.js --once              # all checks should pass
  *
@@ -19,6 +21,8 @@
  *   --error=UNAVAILABLE   end every stream with this gRPC status -> result: error{code}
  *   --stall=20    send frames for 20 s, then keep each stream open and silent
  *                 -> checks pass, a held stream ("hold") resets with reason silence
+ *   --drop-alerts CreateAlert answers but no "created" event goes out on WatchAlerts
+ *                 (heartbeats still do) -> a scenario check ("trigger") ends with timeout
  *
  * Extra knobs (used by the docker-compose demo stack):
  *   --port=50051  listen port
@@ -59,6 +63,7 @@ const cycleSeconds = Number(flag('cycle') || 0);
 const reflection = process.argv.includes('--reflection');
 const stallMs = Number(flag('stall') || 0) * 1000;
 const tokenHeader = flag('require-token');
+const dropAlerts = process.argv.includes('--drop-alerts');
 // Sent in every tick: tells which replica answered ("infoLabels" in the demo stack).
 const hostname = os.hostname();
 
@@ -163,6 +168,43 @@ function getPrice(call, callback) {
   call.on('cancelled', () => clearTimeout(timer));
 }
 
+// Price alerts, by id, and the open WatchAlerts streams. CreateAlert and
+// DeleteAlert log the number of alerts held, so leftovers of scenario checks
+// whose cleanup failed are easy to see. Alerts do not depend on the mode.
+const alerts = new Map();
+const alertWatchers = new Set();
+let alertSeq = 0;
+
+function createAlert(call, callback) {
+  alertSeq += 1;
+  const alert = { ...call.request, id: `alert-${alertSeq}` };
+  alerts.set(alert.id, alert);
+  console.log(`alert ${alert.id} created, ${alerts.size} held`);
+  if (!dropAlerts) for (const w of alertWatchers) w.write({ type: 'created', alert, ts: Date.now() });
+  callback(null, alert);
+}
+
+function deleteAlert(call, callback) {
+  const { id } = call.request;
+  if (!alerts.delete(id)) return callback({ code: grpc.status.NOT_FOUND, details: `demo server: no alert ${id}` });
+  console.log(`alert ${id} deleted, ${alerts.size} held`);
+  return callback(null, { remaining: alerts.size });
+}
+
+// The response headers go out at once: they tell the client the subscription
+// is registered, so an event created from now on reaches this stream.
+function watchAlerts(call) {
+  call.sendMetadata(new grpc.Metadata());
+  alertWatchers.add(call);
+  const timer = setInterval(() => call.write({ type: 'heartbeat', ts: Date.now() }), 1000);
+  const stop = () => {
+    clearInterval(timer);
+    alertWatchers.delete(call);
+  };
+  call.on('cancelled', stop);
+  call.on('error', stop);
+}
+
 // --require-token: refuse a call without a valid token; end it when the token expires.
 function withToken(handler) {
   if (!tokenHeader) return handler;
@@ -194,6 +236,9 @@ server.addService(proto.example.v1.PriceService.service, {
   WatchPrices: withToken(watchPrices),
   RecordTicks: withToken(recordTicks),
   GetPrice: withToken(getPrice),
+  CreateAlert: withToken(createAlert),
+  DeleteAlert: withToken(deleteAlert),
+  WatchAlerts: withToken(watchAlerts),
 });
 if (reflection) {
   // required lazily: @grpc/reflection is a dev dependency, only this flag needs it
@@ -205,5 +250,6 @@ server.bindAsync(`0.0.0.0:${port}`, grpc.ServerCredentials.createInsecure(), (er
   const mode = cycleSeconds > 0 ? `cycle (${CYCLE.join(' > ')}, ${cycleSeconds}s each)` : currentMode();
   const stall = stallMs ? `, every stream stalls after ${stallMs / 1000}s` : '';
   const token = tokenHeader ? `, token required in "${tokenHeader}"` : '';
-  console.log(`demo PriceService on :${port}, mode: ${mode}${stall}${reflection ? ', reflection on' : ''}${token}`);
+  const drop = dropAlerts ? ', alert events dropped' : '';
+  console.log(`demo PriceService on :${port}, mode: ${mode}${stall}${reflection ? ', reflection on' : ''}${token}${drop}`);
 });

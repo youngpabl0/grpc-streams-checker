@@ -123,6 +123,59 @@ test('demo server --stall: a check passes, a held stream resets with reason sile
   }
 });
 
+test('demo server --drop-alerts: lost_alerts of the compose demo ends with timeout, its cleanup deletes the alert', async () => {
+  const port = await freePort();
+  const demo = await startDemoServer(port, '--drop-alerts');
+  let log = '';
+  demo.stdout.on('data', (c) => { log += c; });
+  const cfg = loadConfig(COMPOSE_DEMO, {});
+  const lost = cfg.streams.find((s) => s.name === 'lost_alerts');
+  const healthy = cfg.streams.find((s) => s.name === 'alert_scenario');
+  const opts = { addr: `127.0.0.1:${port}`, tls: false, timeoutMs: 2500, minFrames: cfg.minFrames };
+  try {
+    const out = await checkStream({ ...lost, addr: undefined }, opts);
+    assert.equal(out.result, 'timeout');
+    assert.match(out.error, /^no frame matching the trigger within 2500ms: none of the [1-3] frames after the trigger matched/);
+    assert.deepEqual(out.cleanups, [{ result: 'ok', code: null, error: null }]);
+    const missed = await checkStream({ ...healthy, addr: undefined }, opts);
+    assert.equal(missed.result, 'slow_first_frame', 'no event: no matching frame within its 1 s limit');
+    // The server logs before it answers; the pipe may deliver the line a moment later.
+    for (let i = 0; i < 40 && !log.includes('alert-2 deleted'); i += 1) await new Promise((r) => { setTimeout(r, 50); });
+    assert.match(log, /alert alert-1 deleted, 0 held/);
+    assert.match(log, /alert alert-2 deleted, 0 held/);
+  } finally {
+    demo.kill();
+  }
+});
+
+test('daemon on SIGTERM ends a scenario check in progress and cleans up before it exits', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const port = await freePort();
+  const demo = await startDemoServer(port, '--drop-alerts');
+  let log = '';
+  demo.stdout.on('data', (c) => { log += c; });
+  const cfg = JSON.parse(fs.readFileSync(COMPOSE_DEMO, 'utf8'));
+  cfg.streams = cfg.streams.filter((s) => s.name === 'lost_alerts').map((s) => ({ ...s, addr: `127.0.0.1:${port}`, timeoutMs: 30000, intervalSeconds: 60 }));
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-scenario-')), 'streams.json');
+  fs.writeFileSync(file, JSON.stringify(cfg));
+  const child = spawn(process.execPath, ['src/index.js'], {
+    cwd: ROOT, env: { ...process.env, CONFIG: file, PORT: String(await freePort()) }, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exited = new Promise((resolve) => child.on('exit', resolve));
+  try {
+    for (let i = 0; i < 100 && !log.includes('alert alert-1 created'); i += 1) await new Promise((r) => { setTimeout(r, 50); });
+    assert.match(log, /alert alert-1 created, 1 held/);
+    child.kill('SIGTERM');
+    assert.equal(await exited, 0);
+    for (let i = 0; i < 40 && !log.includes('alert-1 deleted'); i += 1) await new Promise((r) => { setTimeout(r, 50); });
+    assert.match(log, /alert alert-1 deleted, 0 held/);
+  } finally {
+    child.kill('SIGKILL');
+    demo.kill();
+  }
+});
+
 test('daemon serves /, /healthz and /metrics, 404 elsewhere, and exits on SIGTERM', async () => {
   const port = await freePort();
   const child = spawn(process.execPath, ['src/index.js'], {

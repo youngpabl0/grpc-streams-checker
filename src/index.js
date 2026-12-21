@@ -81,6 +81,9 @@ function report(cfg, labels, out, started) {
   };
   if (out.result === 'ok') logger.info(line, 'stream ok');
   else logger.warn(line, 'stream check failed');
+  for (const c of out.cleanups || []) {
+    if (c.result === 'error') logger.warn({ ...labelFields(labels), code: c.code, error: c.error }, 'cleanup call failed, the object made by the trigger may be left');
+  }
 
   metrics.lastRun.set({ addr: cfg.addr, dc: cfg.dc }, Math.floor(Date.now() / 1000));
 }
@@ -453,12 +456,16 @@ function main() {
 
   // Graceful shutdown: Kubernetes sends SIGTERM on rollout/eviction; exit
   // promptly instead of hanging until the grace period kills us.
+  // Scenario checks in progress end first and make their cleanups (each
+  // within its cleanup.timeoutMs), so a restart leaves no object behind.
   const shutdown = (signal) => {
     logger.info({ signal }, 'shutting down');
     unwatch();
     if (runner) runner.stop();
-    httpServer.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 3000).unref(); // belt & braces
+    checker.endScenarios().then(() => {
+      httpServer.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 3000).unref(); // belt & braces
+    });
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
