@@ -176,12 +176,18 @@ const alertWatchers = new Set();
 let alertSeq = 0;
 
 function createAlert(call, callback) {
+  // int64 arrives as a string; a missing field as "0"
+  const expiresAt = Number(call.request.expires_at);
+  const now = Math.floor(Date.now() / 1000);
+  if (!(expiresAt > now)) {
+    return callback({ code: grpc.status.INVALID_ARGUMENT, details: `demo server: expires_at ${call.request.expires_at} is missing or not in the future (now ${now})` });
+  }
   alertSeq += 1;
   const alert = { ...call.request, id: `alert-${alertSeq}` };
   alerts.set(alert.id, alert);
-  console.log(`alert ${alert.id} created, ${alerts.size} held`);
+  console.log(`alert ${alert.id} created, ${alerts.size} held, expires_at ${expiresAt} (in ${expiresAt - now} s)`);
   if (!dropAlerts) for (const w of alertWatchers) w.write({ type: 'created', alert, ts: Date.now() });
-  callback(null, alert);
+  return callback(null, alert);
 }
 
 function deleteAlert(call, callback) {

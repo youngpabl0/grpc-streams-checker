@@ -85,3 +85,21 @@ test('range: an int64 field decoded as a string compares as a number', () => {
   // compared as numbers, not as text: "10" > 9
   assert.equal(validateFrame({ n: '10' }, { range: { n: { max: 9 } } }).rule, 'out_of_range');
 });
+
+test('timePlaceholders: names with optional signed second offsets; malformed ones and huge offsets named; longer names left alone', () => {
+  const { timePlaceholders } = require('../src/validate');
+  assert.deepEqual(timePlaceholders({ a: '${NOW_SECONDS}', b: ['x ${NOW_MS-5} ${NOW_RFC3339+180} y'], n: 3 }), [
+    { text: '${NOW_SECONDS}', name: 'NOW_SECONDS', offset: 0 },
+    { text: '${NOW_MS-5}', name: 'NOW_MS', offset: -5 },
+    { text: '${NOW_RFC3339+180}', name: 'NOW_RFC3339', offset: 180 },
+  ]);
+  assert.deepEqual(timePlaceholders('${NOW_SECONDS_LATER} ${NOW_MSG} ${HOME} ${NOW}'), [], 'other names are environment variables');
+  for (const text of ['${NOW_SECONDS + 180}', '${NOW_MS+1.5}', '${NOW_MS+}', '${NOW_RFC3339+3m}', '${NOW_SECONDS++5}', '${NOW_MS.x}']) {
+    const name = text.match(/NOW_(SECONDS|MS|RFC3339)/)[0];
+    assert.deepEqual(timePlaceholders(text), [{
+      text, problem: `"${text}" is not a time placeholder: write \${${name}}, or \${${name}+N} or \${${name}-N} with a whole number of seconds N`,
+    }], text);
+  }
+  assert.equal(timePlaceholders('${NOW_SECONDS+3153600001}')[0].problem, '"${NOW_SECONDS+3153600001}": the offset is at most 3153600000 seconds (about 100 years)');
+  assert.equal(timePlaceholders('${NOW_SECONDS-3153600000}')[0].offset, -3153600000);
+});

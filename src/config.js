@@ -12,7 +12,7 @@ const { expandEnv } = require('./auth');
 const {
   splitTarget, methodKind, methodProblems, protoMethod, callDef, callProblem, TRIGGER_DELAY_MS,
 } = require('./checker');
-const { placeholders, isScenarioName } = require('./validate');
+const { placeholders, isScenarioName, timePlaceholders } = require('./validate');
 
 // `proto` is required unless the stream resolves its schema through server reflection.
 const REQUIRED_STREAM_FIELDS = ['name', 'package', 'service', 'method'];
@@ -180,6 +180,7 @@ function callProblems(tag, what, s, includeDirs, budgetMs) {
     if (spec[key] !== undefined && (typeof spec[key] !== 'string' || !spec[key])) problems.push(`${tag}: ${what}.${key} must be a non-empty string`);
   }
   if (spec.request !== undefined && !isObject(spec.request)) problems.push(`${tag}: ${what}.request must be a message (a JSON object)`);
+  for (const { problem } of timePlaceholders(spec.request)) if (problem) problems.push(`${tag}: ${what}.request: ${problem}`);
   if (typeof spec.proto === 'string' && spec.proto && !fs.existsSync(path.resolve(spec.proto))) {
     problems.push(`${tag}: ${what}.proto file not found: ${path.resolve(spec.proto)}`);
   }
@@ -205,6 +206,43 @@ function callProblems(tag, what, s, includeDirs, budgetMs) {
     const problem = loaded ? callProblem(what, def, method) : null;
     if (problem) problems.push(`${tag}: ${problem}`);
   }
+  return problems;
+}
+
+/**
+ * Where `value` holds a time placeholder, as [setting path, placeholder text]
+ * pairs. Keys that start with "_" are notes and are skipped.
+ */
+function timePlaceholderPaths(value, at) {
+  if (typeof value === 'string') return timePlaceholders(value).slice(0, 1).map(({ text }) => [at, text]);
+  if (Array.isArray(value)) return value.flatMap((v, i) => timePlaceholderPaths(v, `${at}[${i}]`));
+  if (isObject(value)) {
+    return Object.entries(value).filter(([k]) => !k.startsWith('_')).flatMap(([k, v]) => timePlaceholderPaths(v, at ? `${at}.${k}` : k));
+  }
+  return [];
+}
+
+/**
+ * Time placeholders are filled only in trigger.request and cleanup.request:
+ * one anywhere else in the config would reach the server, or a match, as
+ * literal text. `streams` are checked stream by stream, each without those
+ * two requests.
+ */
+function misplacedTimeProblems(cfg) {
+  const problems = [];
+  const elsewhere = Object.fromEntries(Object.entries(cfg).filter(([k]) => k !== 'streams'));
+  for (const [at, text] of timePlaceholderPaths(elsewhere, '')) {
+    problems.push(`"${at}" cannot use ${text}: time placeholders are filled only in trigger.request and cleanup.request`);
+  }
+  (Array.isArray(cfg.streams) ? cfg.streams : []).forEach((s, i) => {
+    if (!isObject(s)) return;
+    const tag = s.name ? `stream "${s.name}"` : `streams[${i}]`;
+    const withoutRequest = (spec) => (isObject(spec) ? { ...spec, request: undefined } : spec);
+    const rest = { ...s, trigger: withoutRequest(s.trigger), cleanup: withoutRequest(s.cleanup) };
+    for (const [at, text] of timePlaceholderPaths(rest, '')) {
+      problems.push(`${tag}: "${at}" cannot use ${text}: time placeholders are filled only in trigger.request and cleanup.request`);
+    }
+  });
   return problems;
 }
 
@@ -458,6 +496,13 @@ function loadConfig(configPath, env = process.env) {
     }
     // hold: one long-lived subscription next to the checks, server-streaming methods only.
     problems.push(...scenarioProblems(tag, s, cfg.protoIncludeDirs, budgetMs));
+    // An environment variable named like a time placeholder is not used in these requests: say so.
+    for (const what of ['trigger', 'cleanup']) {
+      const names = isObject(s[what]) ? timePlaceholders(s[what].request).map((p) => p.name).filter((n) => n && env[n] !== undefined) : [];
+      for (const name of new Set(names)) {
+        warnings.push(`${tag}: ${what}.request: \${${name}} is the time of the call; the environment variable ${name} is not used there`);
+      }
+    }
     if (s.hold !== undefined) {
       const h = s.hold;
       if (!isObject(h) || Object.keys(h).some((k) => k !== 'maxSilenceSeconds')) {
@@ -532,6 +577,8 @@ function loadConfig(configPath, env = process.env) {
       problems.push(`${s.name ? `stream "${s.name}"` : `streams[${i}]`}: "infoLabels" ${clash.map((n) => `"${n}"`).join(', ')} also used in "labels"`);
     }
   });
+
+  problems.push(...misplacedTimeProblems(cfg));
 
   // The URL and header values expand ${ENV_VARS} here, so the check uses what
   // the notification will use. Problems never print the values: they often carry tokens.

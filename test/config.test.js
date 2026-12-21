@@ -694,3 +694,49 @@ test('trigger and cleanup: every bad setting and every setting that cannot work 
   assert.equal(run.status, 2);
   assert.match(run.stdout, /\\"trigger\\" cannot be used with \\"hold\\"/);
 });
+
+test('time placeholders: load in trigger.request and cleanup.request; a malformed one or one anywhere else -> exit code 2 naming it', () => {
+  const s = scenarioStream;
+  const timed = {
+    ...s,
+    trigger: { ...s.trigger, request: { symbol: 'X', note: '${CHECK_ID} at ${NOW_RFC3339}', expires_at: '${NOW_SECONDS+180}' } },
+    cleanup: { ...s.cleanup, request: { id: '${trigger.id}', before: '${NOW_MS-5}' } },
+    _note: 'notes may mention ${NOW_SECONDS}',
+  };
+  const cfg = loadConfig(tmpConfig({ addr: 'x:1', streams: [timed] }), {});
+  assert.deepEqual(cfg.warnings, []);
+  // an environment variable with such a name is not used there, and the config says so
+  const withEnv = loadConfig(tmpConfig({ addr: 'x:1', streams: [timed] }), { NOW_SECONDS: '1', NOW_MS: '2', NOW_RFC3339: 'x' });
+  assert.deepEqual(withEnv.warnings, [
+    'stream "s1": trigger.request: ${NOW_RFC3339} is the time of the call; the environment variable NOW_RFC3339 is not used there',
+    'stream "s1": trigger.request: ${NOW_SECONDS} is the time of the call; the environment variable NOW_SECONDS is not used there',
+    'stream "s1": cleanup.request: ${NOW_MS} is the time of the call; the environment variable NOW_MS is not used there',
+  ]);
+  const where = 'time placeholders are filled only in trigger.request and cleanup.request';
+  const cases = [
+    [{ trigger: { ...s.trigger, request: { expires_at: '${NOW_SECONDS + 180}' } } },
+      'stream "s1": trigger.request: "${NOW_SECONDS + 180}" is not a time placeholder: write ${NOW_SECONDS}, or ${NOW_SECONDS+N} or ${NOW_SECONDS-N} with a whole number of seconds N'],
+    [{ cleanup: { ...s.cleanup, request: { id: '${trigger.id}', at: 'x ${NOW_MS+1.5}' } } },
+      'stream "s1": cleanup.request: "${NOW_MS+1.5}" is not a time placeholder: write ${NOW_MS}, or ${NOW_MS+N} or ${NOW_MS-N} with a whole number of seconds N'],
+    [{ trigger: { ...s.trigger, request: { expires_at: '${NOW_SECONDS+9999999999}' } } },
+      'stream "s1": trigger.request: "${NOW_SECONDS+9999999999}": the offset is at most 3153600000 seconds (about 100 years)'],
+    [{ request: { since: '${NOW_SECONDS}' } }, `stream "s1": "request.since" cannot use \${NOW_SECONDS}: ${where}`],
+    [{ expect: { ...s.expect, match: { ...s.expect.match, 'alert.expires_at': '${NOW_SECONDS+180}' } } },
+      `stream "s1": "expect.match.alert.expires_at" cannot use \${NOW_SECONDS+180}: ${where}`],
+    [{ expect: { ...s.expect, match: { ...s.expect.match, note: '/^${NOW_MS}/' } } }, `stream "s1": "expect.match.note" cannot use \${NOW_MS}: ${where}`],
+    [{ trigger: { ...s.trigger, addr: '${NOW_MS}:1' } }, `stream "s1": "trigger.addr" cannot use \${NOW_MS}: ${where}`],
+  ];
+  for (const [extra, problem] of cases) {
+    assert.deepEqual(problemsOf({ ...s, ...extra }), [problem], JSON.stringify(extra));
+  }
+  // a stream without a trigger, its requests included, and the top level
+  assert.deepEqual(problemsOf({ ...validStream, method: 'WatchPrices', requests: [{ symbol: 'A', at: '${NOW_RFC3339-60}' }] }),
+    [`stream "s1": "requests[0].at" cannot use \${NOW_RFC3339-60}: ${where}`]);
+  assert.deepEqual(problemsOf(validStream, { auth: { token: '${NOW_SECONDS}' } }), [`"auth.token" cannot use \${NOW_SECONDS}: ${where}`]);
+  // the CLI stops with exit code 2 and the reason
+  const run = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'index.js'), '--once'], {
+    env: { ...process.env, CONFIG: tmpConfig({ addr: 'x:1', streams: [{ ...s, request: { since: '${NOW_SECONDS}' } }] }) }, encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(run.status, 2);
+  assert.match(run.stdout, /\\"request.since\\" cannot use \$\{NOW_SECONDS\}/);
+});

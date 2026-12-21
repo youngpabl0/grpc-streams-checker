@@ -84,8 +84,8 @@
       "package": "example.v1",
       "service": "PriceService",
       "method": "WatchAlerts",
-      "_scenario_note": "Scenario: once the stream is open the trigger creates an alert; the check passes when the frame about that alert arrives. ${CHECK_ID} is a random id per check, ${trigger.id} a field of the trigger's response; the cleanup deletes the alert, pass or fail.",
-      "trigger": { "method": "CreateAlert", "request": { "symbol": "BTCUSD", "above": 100000, "note": "check ${CHECK_ID}" } },
+      "_scenario_note": "Scenario: once the stream is open the trigger creates an alert; the check passes when the frame about that alert arrives. ${CHECK_ID} is a random id per check, ${trigger.id} a field of the trigger's response, ${NOW_SECONDS+180} the time of the call plus 180 s as Unix seconds (the demo server refuses an alert that expires in the past); the cleanup deletes the alert, pass or fail.",
+      "trigger": { "method": "CreateAlert", "request": { "symbol": "BTCUSD", "above": 100000, "note": "check ${CHECK_ID}", "expires_at": "${NOW_SECONDS+180}" } },
       "cleanup": { "method": "DeleteAlert", "request": { "id": "${trigger.id}" } },
       "maxFirstFrameMs": 1000,
       "expect": { "fields": ["ts"], "match": { "type": "created", "alert.id": "${trigger.id}", "alert.note": "check ${CHECK_ID}" } }

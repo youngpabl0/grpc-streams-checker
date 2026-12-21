@@ -168,7 +168,7 @@
       "package": "example.v1",
       "service": "PriceService",
       "method": "WatchAlerts",
-      "trigger": { "method": "CreateAlert", "request": { "symbol": "BTCUSD", "above": 100000, "note": "check ${CHECK_ID}" } },
+      "trigger": { "method": "CreateAlert", "request": { "symbol": "BTCUSD", "above": 100000, "note": "check ${CHECK_ID}", "expires_at": "${NOW_SECONDS+180}" } },
       "cleanup": { "method": "DeleteAlert", "request": { "id": "${trigger.id}" } },
       "maxFirstFrameMs": 1000,
       "expect": { "fields": ["ts"], "match": { "type": "created", "alert.id": "${trigger.id}", "alert.note": "check ${CHECK_ID}" } }
@@ -180,7 +180,7 @@
       "package": "example.v1",
       "service": "PriceService",
       "method": "WatchAlerts",
-      "trigger": { "method": "CreateAlert", "request": { "symbol": "ADAUSD", "above": 1, "note": "check ${CHECK_ID}" } },
+      "trigger": { "method": "CreateAlert", "request": { "symbol": "ADAUSD", "above": 1, "note": "check ${CHECK_ID}", "expires_at": "${NOW_SECONDS+180}" } },
       "cleanup": { "method": "DeleteAlert", "request": { "id": "${trigger.id}" } },
       "expect": { "match": { "type": "created", "alert.id": "${trigger.id}" } }
     }

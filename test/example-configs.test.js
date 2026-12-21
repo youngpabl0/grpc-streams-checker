@@ -148,6 +148,37 @@ test('demo server --drop-alerts: lost_alerts of the compose demo ends with timeo
   }
 });
 
+test('demo server: CreateAlert takes expires_at from ${NOW_SECONDS+180} and refuses a missing or past time', async () => {
+  const port = await freePort();
+  const demo = await startDemoServer(port);
+  let log = '';
+  demo.stdout.on('data', (c) => { log += c; });
+  const cfg = loadConfig(COMPOSE_DEMO, {});
+  const healthy = cfg.streams.find((s) => s.name === 'alert_scenario');
+  const opts = { addr: `127.0.0.1:${port}`, tls: false, timeoutMs: 2500, minFrames: cfg.minFrames };
+  const withExpiry = (expiresAt) => {
+    const request = { ...healthy.trigger.request, expires_at: expiresAt };
+    if (expiresAt === undefined) delete request.expires_at;
+    return { ...healthy, addr: undefined, trigger: { ...healthy.trigger, request } };
+  };
+  try {
+    const ok = await checkStream({ ...healthy, addr: undefined }, opts);
+    assert.equal(ok.result, 'ok', ok.error);
+    for (let i = 0; i < 40 && !log.includes('alert-1 deleted'); i += 1) await new Promise((r) => { setTimeout(r, 50); });
+    const [, expiresAt, inSeconds] = log.match(/alert alert-1 created, 1 held, expires_at (\d+) \(in (\d+) s\)/);
+    assert.ok(Math.abs(Number(expiresAt) - (Date.now() / 1000 + 180)) < 5, `expires_at ${expiresAt}`);
+    assert.ok(Number(inSeconds) >= 178 && Number(inSeconds) <= 181, `in ${inSeconds} s`);
+    for (const value of [undefined, '${NOW_SECONDS-10}']) {
+      const out = await checkStream(withExpiry(value), opts);
+      assert.equal(out.result, 'error', String(value));
+      assert.equal(out.code, 'INVALID_ARGUMENT');
+      assert.match(out.error, /^trigger PriceService\/CreateAlert failed: 3 INVALID_ARGUMENT: demo server: expires_at -?\d+ is missing or not in the future \(now \d+\)$/);
+    }
+  } finally {
+    demo.kill();
+  }
+});
+
 test('daemon on SIGTERM ends a scenario check in progress and cleans up before it exits', async () => {
   const fs = require('node:fs');
   const os = require('node:os');

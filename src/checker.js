@@ -11,7 +11,7 @@ const protoLoader = require('@grpc/proto-loader');
 const { randomUUID } = require('node:crypto');
 const { buildMetadata } = require('./auth');
 const {
-  validateFrame, dig, infoValues, PLACEHOLDER, splitExpect,
+  validateFrame, dig, infoValues, PLACEHOLDER, TIME_PLACEHOLDER, splitExpect,
 } = require('./validate');
 const { LOADER_OPTS, resolveViaReflection } = require('./reflection');
 const { checkFreshness } = require('./freshness');
@@ -156,6 +156,7 @@ function methodProblems(streamDef, method) {
 // ---- scenario checks (trigger and cleanup) ---------------------------------
 
 const WHOLE_TRIGGER_FIELD = /^\$\{trigger\.([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)\}$/;
+const WHOLE_TIME = new RegExp(`^${TIME_PLACEHOLDER.source}$`);
 
 // The trigger goes out this long after the stream's call starts when the
 // stream has shown no sign of being open (trigger.delayMs).
@@ -171,25 +172,45 @@ function triggerField(response, p) {
 }
 
 /**
- * `value` (any JSON) with its placeholders filled: CHECK_ID with
- * `vars.checkId`, trigger.<path> with that field of `vars.trigger`, any other
- * name from `vars.env` as `${ENV_VAR}` expands elsewhere (left as written
- * without `vars.env`). A string that is a single trigger placeholder takes the
- * field as it is, so a number, a boolean or a message keeps its type. Throws
- * when a trigger field is missing.
+ * The time `offset` seconds after `nowMs` (Unix ms) as the placeholder `name`
+ * gives it: NOW_SECONDS whole Unix seconds, NOW_MS Unix milliseconds,
+ * NOW_RFC3339 an RFC 3339 UTC timestamp with milliseconds.
+ */
+function timeValue(name, offset, nowMs) {
+  const ms = nowMs + offset * 1000;
+  if (name === 'NOW_SECONDS') return Math.floor(ms / 1000);
+  if (name === 'NOW_MS') return ms;
+  return new Date(ms).toISOString();
+}
+
+/**
+ * `value` (any JSON) with its placeholders filled: NOW_SECONDS, NOW_MS and
+ * NOW_RFC3339 (with an optional offset in seconds) with the time `vars.now`
+ * (Unix ms, default the moment of the call), CHECK_ID with `vars.checkId`,
+ * trigger.<path> with that field of `vars.trigger`, any other name from
+ * `vars.env` as `${ENV_VAR}` expands elsewhere (left as written without
+ * `vars.env`). A string that is a single trigger placeholder takes the field
+ * as it is, so a number, a boolean or a message keeps its type; a string that
+ * is only ${NOW_SECONDS} or ${NOW_MS} becomes a number. Throws when a trigger
+ * field is missing.
  */
 function fill(value, vars) {
+  if (vars.now === undefined) return fill(value, { ...vars, now: Date.now() });
   if (typeof value === 'string') {
+    const time = WHOLE_TIME.exec(value);
+    if (time) return timeValue(time[1], Number(time[2] || 0), vars.now);
     const whole = WHOLE_TRIGGER_FIELD.exec(value);
     if (whole) return triggerField(vars.trigger, whole[1]);
-    return value.replace(PLACEHOLDER, (text, name) => {
-      if (name === 'CHECK_ID') return vars.checkId;
-      if (name.startsWith('trigger.')) {
-        const v = triggerField(vars.trigger, name.slice('trigger.'.length));
-        return typeof v === 'object' ? JSON.stringify(v) : String(v);
-      }
-      return vars.env ? vars.env[name] || '' : text;
-    });
+    return value
+      .replace(TIME_PLACEHOLDER, (text, name, offset) => String(timeValue(name, Number(offset || 0), vars.now)))
+      .replace(PLACEHOLDER, (text, name) => {
+        if (name === 'CHECK_ID') return vars.checkId;
+        if (name.startsWith('trigger.')) {
+          const v = triggerField(vars.trigger, name.slice('trigger.'.length));
+          return typeof v === 'object' ? JSON.stringify(v) : String(v);
+        }
+        return vars.env ? vars.env[name] || '' : text;
+      });
   }
   if (Array.isArray(value)) return value.map((v) => fill(v, vars));
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fill(v, vars)]));
@@ -721,6 +742,6 @@ async function cleanUp(scenario, t, opts) {
 
 module.exports = {
   checkStream, clearCaches, mergeProbes, streamContext, loadService, findMethod, splitTarget, resolveEndpoints,
-  methodKind, methodProblems, protoMethod, fill, callDef, callProblem, endScenarios,
+  methodKind, methodProblems, protoMethod, fill, timeValue, callDef, callProblem, endScenarios,
   TRIGGER_DELAY_MS,
 };

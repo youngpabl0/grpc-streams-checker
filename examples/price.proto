@@ -59,6 +59,7 @@ message CreateAlertRequest {
   string symbol = 1;
   double above = 2;
   string note = 3; // free text, sent back in the alert
+  int64 expires_at = 4; // Unix seconds, in the future; the demo server refuses a missing or past time
 }
 
 message Alert {
@@ -66,6 +67,7 @@ message Alert {
   string symbol = 2;
   double above = 3;
   string note = 4;
+  int64 expires_at = 5; // Unix seconds
 }
 
 message DeleteAlertRequest {

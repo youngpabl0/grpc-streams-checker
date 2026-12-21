@@ -21,7 +21,7 @@ const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 const { ReflectionService } = require('@grpc/reflection');
 const {
-  checkStream, clearCaches, fill, endScenarios,
+  checkStream, clearCaches, fill, timeValue, endScenarios,
 } = require('../src/checker');
 const { splitExpect } = require('../src/validate');
 const { useTokenSource } = require('../src/auth');
@@ -38,7 +38,7 @@ let addr;
 let port;
 const alerts = new Map(); // id -> alert, what the server holds
 const watchers = new Set();
-const calls = []; // [method, authorization header, :authority] of every unary call
+const calls = []; // [method, authorization header, :authority, request] of every unary call
 let seq = 0;
 // WatchAlerts: send the response headers at once, and a heartbeat every 30 ms;
 // endAfterMs ends every stream with UNAVAILABLE that long after it opens.
@@ -50,7 +50,7 @@ let watch;
 // after 300 ms, KEEP refuses to be deleted (INTERNAL).
 function createAlert(call, callback) {
   const { symbol } = call.request;
-  calls.push(['CreateAlert', call.metadata.get('authorization')[0], call.getHost()]);
+  calls.push(['CreateAlert', call.metadata.get('authorization')[0], call.getHost(), call.request]);
   if (symbol === 'FAIL') return callback({ code: grpc.status.UNAVAILABLE, details: 'alerts are down' });
   seq += 1;
   const alert = { ...call.request, id: `a-${seq}` };
@@ -64,7 +64,7 @@ function createAlert(call, callback) {
 
 function deleteAlert(call, callback) {
   const { id } = call.request;
-  calls.push(['DeleteAlert', call.metadata.get('authorization')[0], call.getHost()]);
+  calls.push(['DeleteAlert', call.metadata.get('authorization')[0], call.getHost(), call.request]);
   if (!alerts.has(id)) return callback({ code: grpc.status.NOT_FOUND, details: `no alert ${id}` });
   if (alerts.get(id).symbol === 'KEEP') return callback({ code: grpc.status.INTERNAL, details: 'cannot delete' });
   alerts.delete(id);
@@ -131,6 +131,62 @@ test('fill: CHECK_ID, trigger fields with their own type, the environment, a mis
   assert.equal(fill('${TEAM}', { checkId: 'c1' }), '${TEAM}', 'no env: left as written (expect.match)');
   assert.throws(() => fill({ id: '${trigger.missing}' }, vars), /trigger's response has no field "missing"/);
   assert.throws(() => fill('x-${trigger.id}', { checkId: 'c1', trigger: { id: '' } }), /no field "id"/, 'an empty field is missing');
+});
+
+test('fill: time placeholders from the clock of the call, numbers when alone, text inside text, never the environment', () => {
+  const now = Date.UTC(2026, 11, 21, 12, 0, 0, 250);
+  const env = { NOW_SECONDS: 'from-env', NOW_MS: '1' };
+  assert.deepEqual(fill({
+    s: '${NOW_SECONDS}', later: '${NOW_SECONDS+180}', ms: '${NOW_MS-5}', iso: '${NOW_RFC3339+180}',
+    text: 'at ${NOW_SECONDS} / ${NOW_RFC3339} / ${CHECK_ID}', ts: { seconds: '${NOW_SECONDS+60}', nanos: 0 },
+  }, { checkId: 'c1', env, now }), {
+    s: 1797854400, later: 1797854580, ms: now - 5000, iso: '2026-12-21T12:03:00.250Z',
+    text: 'at 1797854400 / 2026-12-21T12:00:00.250Z / c1', ts: { seconds: 1797854460, nanos: 0 },
+  });
+  assert.equal(timeValue('NOW_SECONDS', -1, 1999), 0, 'whole seconds, rounded down');
+  // without an injected clock: the moment of the call, one value for the whole request
+  const before = Date.now();
+  const filled = fill({ a: '${NOW_MS}', b: '${NOW_MS}' }, { checkId: 'c1' });
+  assert.ok(filled.a >= before && filled.a <= Date.now());
+  assert.equal(filled.a, filled.b);
+});
+
+test('time placeholders encode into int64 and google.protobuf.Timestamp fields, as numbers and as numeric text', () => {
+  const FIXTURES = path.join(__dirname, 'fixtures');
+  const clock = grpc.loadPackageDefinition(protoLoader.loadSync(path.join(FIXTURES, 'clock.proto'), { ...LOADER_OPTS, includeDirs: [FIXTURES] }));
+  const { responseSerialize, responseDeserialize } = clock.test.v1.ClockService.service.Ticks;
+  const now = Date.UTC(2026, 11, 21, 12, 0, 0, 250);
+  const request = { at: { seconds: '${NOW_SECONDS+180}', nanos: 0 }, epoch_ms: '${NOW_MS+180}', iso: '${NOW_RFC3339+180}' };
+  const filled = fill(request, { checkId: 'c1', now });
+  assert.equal(typeof filled.at.seconds, 'number');
+  assert.equal(typeof filled.epoch_ms, 'number');
+  const expected = { at: { seconds: '1797854580', nanos: 0 }, epoch_ms: '1797854580250', iso: '2026-12-21T12:03:00.250Z', epoch_s: 0 };
+  assert.deepEqual(responseDeserialize(responseSerialize(filled)), expected);
+  // The same values as text (what an environment variable would give) encode the same.
+  const asText = { ...filled, at: { seconds: String(filled.at.seconds), nanos: 0 }, epoch_ms: String(filled.epoch_ms) };
+  assert.deepEqual(responseDeserialize(responseSerialize(asText)), expected);
+});
+
+test('time placeholders reach the server as the time of each call: the value moves between checks', async () => {
+  const s = scenario('OK', { trigger: { method: 'CreateAlert', request: { symbol: 'OK', above: 100, note: 'check ${CHECK_ID} at ${NOW_RFC3339}', expires_at: '${NOW_SECONDS+180}' } },
+    expect: { fields: ['ts'], match: { type: 'created', 'alert.id': '${trigger.id}' } },
+  });
+  const seen = [];
+  for (let i = 0; i < 2; i += 1) {
+    if (i) await new Promise((r) => { setTimeout(r, 1100); });
+    calls.length = 0;
+    const out = await checkStream(s, opts());
+    assert.equal(out.result, 'ok', out.error);
+    const [, , , request] = calls.find(([m]) => m === 'CreateAlert');
+    const expiresAt = Number(request.expires_at); // int64 arrives as a string
+    const target = Date.now() / 1000 + 180;
+    assert.ok(Math.abs(expiresAt - target) < 5, `expires_at ${expiresAt} is within 5 s of now + 180 (${target})`);
+    const noteTime = Date.parse(request.note.split(' at ')[1]);
+    assert.ok(Math.abs(noteTime - Date.now()) < 5000, `RFC 3339 text ${request.note} is near now`);
+    seen.push(expiresAt);
+  }
+  assert.ok(seen[1] > seen[0], `the second check sends a later time: ${seen.join(', ')}`);
+  assert.equal(alerts.size, 0);
 });
 
 test('splitExpect: the match entries with CHECK_ID or a trigger field recognise the frame, the rest is checked on it', () => {

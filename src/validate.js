@@ -68,6 +68,41 @@ function dig(obj, dotted) {
 // requests only, an environment variable.
 const PLACEHOLDER = /\$\{([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)\}/g;
 
+// ${NOW_SECONDS}, ${NOW_MS} and ${NOW_RFC3339} in the requests of a trigger
+// and a cleanup: the time the call is made, as Unix seconds, Unix
+// milliseconds or an RFC 3339 UTC timestamp, moved by an optional signed
+// whole number of seconds (${NOW_SECONDS+180}, ${NOW_RFC3339-60}). There these
+// names are never environment variables.
+const TIME_PLACEHOLDER = /\$\{(NOW_SECONDS|NOW_MS|NOW_RFC3339)([+-]\d+)?\}/g;
+// Text that starts like a time placeholder, to name a malformed one.
+const TIME_LIKE = /\$\{(NOW_(?:SECONDS|MS|RFC3339))([^}]*)\}/g;
+// About 100 years: a larger offset is a typo, and a Date cannot hold every value.
+const MAX_TIME_OFFSET_SECONDS = 100 * 365 * 24 * 3600;
+
+/**
+ * The time placeholders in `value` (strings at any depth), in order, as
+ * { text, name, offset } with the offset in seconds, or { text, problem } for
+ * a malformed one. ${NOW_MS_BUDGET} and other longer names are not time
+ * placeholders.
+ */
+function timePlaceholders(value) {
+  if (typeof value === 'string') {
+    return [...value.matchAll(TIME_LIKE)].flatMap(([text, name, rest]) => {
+      if (/^[A-Za-z0-9_]/.test(rest)) return [];
+      if (!/^([+-]\d+)?$/.test(rest)) {
+        return [{ text, problem: `"${text}" is not a time placeholder: write \${${name}}, or \${${name}+N} or \${${name}-N} with a whole number of seconds N` }];
+      }
+      const offset = Number(rest || 0);
+      if (Math.abs(offset) > MAX_TIME_OFFSET_SECONDS) {
+        return [{ text, problem: `"${text}": the offset is at most ${MAX_TIME_OFFSET_SECONDS} seconds (about 100 years)` }];
+      }
+      return [{ text, name, offset }];
+    });
+  }
+  if (value && typeof value === 'object') return Object.values(value).flatMap(timePlaceholders);
+  return [];
+}
+
 /** The names of the placeholders in `value` (strings at any depth), in order. */
 function placeholders(value) {
   if (typeof value === 'string') return [...value.matchAll(PLACEHOLDER)].map((m) => m[1]);
@@ -122,4 +157,5 @@ function infoValues(frame, infoLabels) {
 
 module.exports = {
   validateFrame, dig, infoValues, MAX_INFO_VALUE_LENGTH, PLACEHOLDER, placeholders, isScenarioName, splitExpect,
+  TIME_PLACEHOLDER, timePlaceholders,
 };

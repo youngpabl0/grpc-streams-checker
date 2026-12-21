@@ -5,6 +5,52 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.14.0] - 2026-12-21
+
+### Added
+- Time placeholders in `trigger.request` and `cleanup.request` of a
+  scenario check: `${NOW_SECONDS}`, `${NOW_MS}` and `${NOW_RFC3339}`, the
+  time at which the call is made as Unix seconds, Unix milliseconds and an
+  RFC 3339 UTC timestamp with milliseconds, each with an optional signed
+  offset in whole seconds (`${NOW_SECONDS+180}`, `${NOW_MS-5}`,
+  `${NOW_RFC3339+180}`). They are filled at every trigger and cleanup
+  call, so the value moves from check to check. A value that is only
+  `${NOW_SECONDS...}` or `${NOW_MS...}` becomes a number, which fits an
+  `int64` field and the `seconds` of a `google.protobuf.Timestamp`;
+  inside text it is put in as text.
+- Demo: `CreateAlertRequest` and `Alert` in `examples/price.proto` have
+  an `expires_at` (Unix seconds). The demo server refuses an alert whose
+  `expires_at` is missing or not in the future (`INVALID_ARGUMENT`) and
+  logs the expiry of every alert it creates; `alert_scenario` and
+  `lost_alerts` set it with `${NOW_SECONDS+180}`.
+
+### Changed
+- Config validation: a time placeholder anywhere but `trigger.request`
+  and `cleanup.request` (the stream's own `request` or `requests`,
+  `expect.match`, a `/regex/`, `auth` and every other setting), a
+  malformed offset (`${NOW_SECONDS + 180}`, `${NOW_MS+1.5}`) or an
+  offset above about 100 years stops the checker with exit code 2 and
+  names the stream and the setting. Keys that start with `_` (notes) are
+  not checked.
+- In `trigger.request` and `cleanup.request` the names `NOW_SECONDS`,
+  `NOW_MS` and `NOW_RFC3339` are never environment variables; when the
+  environment sets one of them and a request uses it, the config load logs
+  a warning. Longer names such as `${NOW_SECONDS_LATE}` stay environment
+  variables.
+- Helm chart 0.16.0 with appVersion 2.14.0.
+
+### Upgrading
+- Nothing changes for a config without these placeholders: no metric,
+  label, alert or log field is renamed or removed and no port changed.
+- A request of a trigger or cleanup that used `${NOW_SECONDS}`,
+  `${NOW_MS}` or `${NOW_RFC3339}` for an environment variable of that name
+  now gets the time instead; rename the variable. Such a placeholder in
+  the stream's own `request` was sent as literal text before and is now a
+  config error.
+- The demo `CreateAlert` now needs `expires_at` in the future: a config
+  of your own against the demo server adds
+  `"expires_at": "${NOW_SECONDS+180}"` to its trigger request.
+
 ## [2.13.0] - 2026-12-21
 
 ### Added

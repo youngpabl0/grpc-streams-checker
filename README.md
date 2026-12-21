@@ -363,7 +363,7 @@ stream within the budget. A `cleanup` call undoes it after the check.
   "method": "WatchAlerts",
   "trigger": {
     "method": "CreateAlert",
-    "request": { "symbol": "BTCUSD", "above": 100000, "note": "check ${CHECK_ID}" }
+    "request": { "symbol": "BTCUSD", "above": 100000, "note": "check ${CHECK_ID}", "expires_at": "${NOW_SECONDS+180}" }
   },
   "cleanup": { "method": "DeleteAlert", "request": { "id": "${trigger.id}" } },
   "maxFirstFrameMs": 1000,
@@ -384,12 +384,28 @@ stream within the budget. A `cleanup` call undoes it after the check.
   included, apply to both calls.
 - Placeholders: `${CHECK_ID}` is a random id the checker makes for each check (each probe with
   `probesPerRun`); `${trigger.<field>}` is a field of the trigger's response, a dotted path such as
-  `${trigger.alert.id}`; any other `${NAME}` in a request is an environment variable, as in `auth`.
+  `${trigger.alert.id}`; any other `${NAME}` in a request, except the time placeholders below, is an
+  environment variable, as in `auth`.
   `trigger.request` takes `${CHECK_ID}` and environment variables, `cleanup.request` all three,
   and `expect.match` `${CHECK_ID}` and trigger fields. A value that is only `${trigger.<field>}`
   keeps the field's type (a number, a boolean, a message); inside text it is put in as text. A
   trigger field that is missing or empty in the response fails the check with `result="error"`
   (in a cleanup request: the cleanup fails).
+- Time placeholders: `${NOW_SECONDS}`, `${NOW_MS}` and `${NOW_RFC3339}` are the time at which the
+  call is made, as Unix seconds, Unix milliseconds and an RFC 3339 UTC timestamp with milliseconds
+  (`2026-12-21T12:03:00.250Z`), each with an optional signed offset in whole seconds:
+  `${NOW_SECONDS+180}` is three minutes after the call, `${NOW_MS-5}` five seconds before it,
+  `${NOW_RFC3339+180}` three minutes after it. They are filled anew for every trigger and cleanup
+  call, so the value moves from check to check. A value that is only `${NOW_SECONDS...}` or
+  `${NOW_MS...}` becomes a number, which fits an `int64` field and the `seconds` of a
+  `google.protobuf.Timestamp` (`"expires": { "seconds": "${NOW_SECONDS+180}" }`); inside text it
+  is put in as text. They work only in `trigger.request` and `cleanup.request`; anywhere else in
+  the config (the stream's own `request` or `requests`, `expect.match`, a `/regex/`, `auth`) they
+  are a config error, as is a malformed offset (`${NOW_SECONDS + 180}`, `${NOW_MS+1.5}`) or one
+  above about 100 years. In these two requests the names are never environment variables: an
+  environment variable `NOW_SECONDS`, `NOW_MS` or `NOW_RFC3339` is not used there, and the config
+  load logs a warning when one is set. Longer names such as `${NOW_SECONDS_LATE}` stay
+  environment variables.
 - When the stream is open: when the server sends its response headers, or the first frame, or
   `trigger.delayMs` after the call starts (default 1000 ms), whichever comes first. A server that
   sends its headers once it has registered the subscription (`call.sendMetadata()` in grpc-js,
@@ -432,10 +448,15 @@ stream within the budget. A `cleanup` call undoes it after the check.
   check), `hold`, `"transport": "grpc-web"`, `requests`, `teardown`, a per-stream `minFrames` above
   1, `maxGapMs`, `expectedGapMs`, `expect.changes`, an unknown setting in `trigger` or `cleanup`,
   `cleanup` without `trigger`, `${trigger.<field>}` in `trigger.request`, `${CHECK_ID}` or a
-  trigger field in the stream's own `request` or in `expect.match` of a stream without a trigger.
+  trigger field in the stream's own `request` or in `expect.match` of a stream without a trigger,
+  a time placeholder outside `trigger.request` and `cleanup.request` or with a malformed offset.
 
 Try it: the demo server serves `CreateAlert`, `DeleteAlert` and `WatchAlerts` (a `created` event per
 new alert, a `heartbeat` every second), and `streams.example.json` checks them (`alert_scenario`).
+`CreateAlert` refuses an alert whose `expires_at` is missing or not in the future
+(`INVALID_ARGUMENT`), so the check passes only because `${NOW_SECONDS+180}` is filled at each call;
+the server logs every alert with its expiry, like
+`alert alert-7 created, 1 held, expires_at 1797854580 (in 180 s)`.
 `node examples/demo-server.js --drop-alerts` answers `CreateAlert` but sends no event: the check
 ends with `slow_first_frame` (`timeout` without `maxFirstFrameMs`), and the server's log shows
 every alert deleted again.
@@ -1420,7 +1441,7 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
 
 Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
 and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.15.0 -f my-values.yaml`.
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.16.0 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.
