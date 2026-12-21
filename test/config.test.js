@@ -200,6 +200,64 @@ test('maxGapMs and expect.changes need an effective minFrames of 2 or more', () 
   assert.equal(load({ streams: [{ ...frozen, minFrames: 2 }] }).streams.length, 1);
 });
 
+test('expectedGapMs derives maxGapMs, maxFirstFrameMs and timeoutMs; explicit values win', () => {
+  const load = (s, cfg = {}) => loadConfig(tmpConfig({ addr: 'x:1', minFrames: 5, ...cfg, streams: [{ ...validStream, ...s }] }), {});
+  const quiet = load({ expectedGapMs: 2000 });
+  const s = quiet.streams[0];
+  // 1.5 x 2000; the global firstFrameTimeoutMs (default 5000); 5000 + 4 x 3000 + 1000
+  assert.deepEqual([s.maxGapMs, s.maxFirstFrameMs, s.timeoutMs], [3000, 5000, 18000]);
+  assert.deepEqual(quiet.warnings, []);
+  const own = load({ expectedGapMs: 2000, maxGapMs: 2500, maxFirstFrameMs: 1000 }, { firstFrameTimeoutMs: 3000 }).streams[0];
+  assert.deepEqual([own.maxGapMs, own.maxFirstFrameMs, own.timeoutMs], [2500, 1000, 12000]);
+  const budget = load({ expectedGapMs: 100, timeoutMs: 9000 }, { firstFrameTimeoutMs: 800 }).streams[0];
+  assert.deepEqual([budget.maxGapMs, budget.maxFirstFrameMs, budget.timeoutMs], [150, 800, 9000]);
+  const plain = load({}).streams[0];
+  assert.deepEqual([plain.maxGapMs, plain.maxFirstFrameMs, plain.timeoutMs], [undefined, undefined, undefined]);
+});
+
+test('expectedGapMs: a positive number, needs minFrames of 2 or more, and its derived first-frame limit must fit an explicit budget', () => {
+  const load = (s, cfg = {}) => loadConfig(tmpConfig({ addr: 'x:1', ...cfg, streams: [{ ...validStream, ...s }] }), {});
+  for (const bad of [0, -5, 'slow', 2 ** 31]) {
+    assert.throws(() => load({ expectedGapMs: bad, minFrames: 3 }), /"expectedGapMs" must be/);
+  }
+  assert.throws(() => load({ expectedGapMs: 500 }), /"expectedGapMs" compares frames with each other and needs "minFrames" of 2 or more, got 1/);
+  assert.throws(
+    () => load({ expectedGapMs: 500, minFrames: 3, timeoutMs: 4000 }),
+    /"maxFirstFrameMs" 5000 must be below the 4000 ms check budget .*with "expectedGapMs" it is "firstFrameTimeoutMs" unless set/,
+  );
+});
+
+test('config warnings: a budget below the stream\'s own limits, a long budget with no first-frame limit', () => {
+  const warn = (s, cfg = {}) => loadConfig(tmpConfig({ addr: 'x:1', ...cfg, streams: [{ ...validStream, ...s }] }), {}).warnings;
+  assert.deepEqual(warn({ minFrames: 5, timeoutMs: 3000, maxFirstFrameMs: 1000, maxGapMs: 1000 }), [
+    'stream "s1": the 3000 ms check budget is below "maxFirstFrameMs" 1000 + 4 x "maxGapMs" 1000 = 5000 ms: a healthy stream at its limits cannot pass; raise "timeoutMs" or set "expectedGapMs"',
+  ]);
+  assert.deepEqual(warn({ minFrames: 5, maxGapMs: 2000 }), [
+    'stream "s1": the 5000 ms check budget is below 4 x "maxGapMs" 2000 = 8000 ms: a healthy stream at its limits cannot pass; raise "timeoutMs" or set "expectedGapMs"',
+  ]);
+  assert.deepEqual(warn({ timeoutMs: 10000 }), [
+    'stream "s1": "timeoutMs" 10000 with no "maxFirstFrameMs": a first frame up to 10000 ms late passes unnoticed; set "maxFirstFrameMs" or "expectedGapMs"',
+  ]);
+  // at the limits exactly, a first-frame limit, a short budget, or no limits: no warning
+  assert.deepEqual(warn({ minFrames: 5, timeoutMs: 3000, maxFirstFrameMs: 1000, maxGapMs: 500 }), []);
+  assert.deepEqual(warn({ timeoutMs: 10000, maxFirstFrameMs: 2000 }), []);
+  assert.deepEqual(warn({ timeoutMs: 5000 }), []);
+  assert.deepEqual(warn({}, { firstFrameTimeoutMs: 20000 }), []);
+});
+
+test('config warnings are logged at warn level and do not change the exit code', () => {
+  const file = tmpConfig({
+    addr: '127.0.0.1:1', tls: false, streams: [{ ...validStream, timeoutMs: 6000, request: { symbol: 'X' } }],
+  });
+  const run = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'index.js'), '--once'], {
+    env: { ...process.env, CONFIG: file }, encoding: 'utf8', timeout: 20000,
+  });
+  assert.equal(run.status, 1, 'the check fails (nothing listens), the config loads');
+  const line = run.stdout.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((l) => l.msg === 'config warning');
+  assert.equal(line.level, 40);
+  assert.match(line.warning, /^stream "s1": "timeoutMs" 6000 with no "maxFirstFrameMs"/);
+});
+
 test('probesPerRun: an integer from 1 to 100, absent by default', () => {
   const load = (extra) => loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, ...extra }] }), {});
   assert.equal(load({}).streams[0].probesPerRun, undefined);

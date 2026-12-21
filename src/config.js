@@ -26,6 +26,9 @@ const NUMBERS = [
   ['minFrames', 'MIN_FRAMES', 1, true, Infinity],
 ];
 
+// A per-stream budget above the default one, with no limit on the first frame, lets a late first frame pass.
+const LATE_FIRST_FRAME_WARN_MS = 5000;
+
 // probesPerRun opens that many streams at once on every run; the cap stops a typo.
 const MAX_PROBES_PER_RUN = 100;
 
@@ -46,7 +49,11 @@ const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
  *
  * @param {string} configPath path to streams.json
  * @param {object} [env] environment (defaults to process.env; injectable for tests)
- * @return {object} validated config
+ * Settings that load but cannot work as meant (a budget too short for the
+ * stream's own limits, a long budget with no first-frame limit) are not
+ * errors: they are listed in `warnings` of the returned config.
+ *
+ * @return {object} validated config, with `warnings` (strings)
  */
 function loadConfig(configPath, env = process.env) {
   const resolved = path.resolve(configPath);
@@ -71,6 +78,7 @@ function loadConfig(configPath, env = process.env) {
   cfg.streams = cfg.streams || [];
 
   const problems = [];
+  const warnings = [];
 
   for (const [key, envName, fallback, integer, max] of NUMBERS) {
     const raw = env[envName] || cfg[key] || fallback;
@@ -101,11 +109,21 @@ function loadConfig(configPath, env = process.env) {
       return;
     }
     const tag = s.name ? `stream "${s.name}"` : `streams[${i}]`;
+    const minFrames = s.minFrames || cfg.minFrames;
+    // expectedGapMs, the normal time between two frames, derives the limits the stream does not set.
+    const derivedFirst = s.expectedGapMs !== undefined && s.maxFirstFrameMs === undefined;
+    if (numberProblem(s.expectedGapMs, false, MAX_TIMER_MS) === null && Number.isInteger(minFrames) && minFrames >= 2) {
+      if (s.maxGapMs === undefined) s.maxGapMs = 1.5 * s.expectedGapMs;
+      if (s.maxFirstFrameMs === undefined) s.maxFirstFrameMs = cfg.firstFrameTimeoutMs;
+      if (s.timeoutMs === undefined && typeof s.maxGapMs === 'number' && typeof s.maxFirstFrameMs === 'number') {
+        s.timeoutMs = s.maxFirstFrameMs + (minFrames - 1) * s.maxGapMs + 1000;
+      }
+    }
     const streamNumbers = [
       ['timeoutMs', false, MAX_TIMER_MS], ['minFrames', true, Infinity],
       ['requestDelayMs', false, MAX_TIMER_MS], ['intervalSeconds', false, MAX_TIMER_MS / 1000],
       ['maxFirstFrameMs', false, MAX_TIMER_MS], ['maxGapMs', false, MAX_TIMER_MS],
-      ['probesPerRun', true, MAX_PROBES_PER_RUN],
+      ['probesPerRun', true, MAX_PROBES_PER_RUN], ['expectedGapMs', false, MAX_TIMER_MS],
     ];
     for (const [key, integer, max] of streamNumbers) {
       const problem = s[key] === undefined ? null : numberProblem(s[key], integer, max);
@@ -154,15 +172,25 @@ function loadConfig(configPath, env = process.env) {
     }
     // Per-check timing and content assertions; all off unless set.
     if (typeof s.maxFirstFrameMs === 'number' && s.maxFirstFrameMs >= budgetMs) {
-      problems.push(`${tag}: "maxFirstFrameMs" ${s.maxFirstFrameMs} must be below the ${budgetMs} ms check budget ("timeoutMs"), or a slow first frame ends as a timeout`);
+      problems.push(`${tag}: "maxFirstFrameMs" ${s.maxFirstFrameMs} must be below the ${budgetMs} ms check budget ("timeoutMs"), or a slow first frame ends as a timeout${derivedFirst ? ' (with "expectedGapMs" it is "firstFrameTimeoutMs" unless set)' : ''}`);
+    }
+    if (typeof s.maxGapMs === 'number' && Number.isInteger(minFrames) && minFrames >= 2) {
+      const first = typeof s.maxFirstFrameMs === 'number' ? s.maxFirstFrameMs : 0;
+      const needMs = first + (minFrames - 1) * s.maxGapMs;
+      if (budgetMs < needMs) {
+        const parts = `${first ? `"maxFirstFrameMs" ${first} + ` : ''}${minFrames - 1} x "maxGapMs" ${s.maxGapMs}`;
+        warnings.push(`${tag}: the ${budgetMs} ms check budget is below ${parts} = ${needMs} ms: a healthy stream at its limits cannot pass; raise "timeoutMs" or set "expectedGapMs"`);
+      }
+    }
+    if (typeof s.timeoutMs === 'number' && s.timeoutMs > LATE_FIRST_FRAME_WARN_MS && s.maxFirstFrameMs === undefined) {
+      warnings.push(`${tag}: "timeoutMs" ${s.timeoutMs} with no "maxFirstFrameMs": a first frame up to ${s.timeoutMs} ms late passes unnoticed; set "maxFirstFrameMs" or "expectedGapMs"`);
     }
     const expect = isObject(s.expect) ? s.expect : {};
     const { changes, range } = expect;
     if (changes !== undefined && !(Array.isArray(changes) && changes.length > 0 && changes.every((p) => typeof p === 'string' && p))) {
       problems.push(`${tag}: expect.changes must be a non-empty array of field paths like ["seq", "ts"]`);
     }
-    const minFrames = s.minFrames || cfg.minFrames;
-    for (const [key, set] of [['maxGapMs', s.maxGapMs !== undefined], ['expect.changes', changes !== undefined]]) {
+    for (const [key, set] of [['maxGapMs', s.maxGapMs !== undefined], ['expectedGapMs', s.expectedGapMs !== undefined], ['expect.changes', changes !== undefined]]) {
       if (set && minFrames < 2) {
         problems.push(`${tag}: "${key}" compares frames with each other and needs "minFrames" of 2 or more, got ${minFrames}`);
       }
@@ -267,6 +295,7 @@ function loadConfig(configPath, env = process.env) {
   if (problems.length) {
     throw new Error(`invalid config (${resolved}):\n  - ${problems.join('\n  - ')}`);
   }
+  cfg.warnings = warnings;
   return cfg;
 }
 

@@ -36,8 +36,9 @@
       "service": "PriceService",
       "method": "PriceStream",
       "request": { "symbol": "ETHUSD" },
-      "_override_note": "Per-stream overrides: addr, tls, timeoutMs, minFrames, intervalSeconds, e.g. \"addr\": \"other-host:443\", \"tls\": true.",
+      "_override_note": "Per-stream overrides: addr, tls, timeoutMs, minFrames, intervalSeconds, e.g. \"addr\": \"other-host:443\", \"tls\": true. A budget above 5000 ms wants a first-frame limit.",
       "timeoutMs": 10000,
+      "maxFirstFrameMs": 2000,
       "expect": { "fields": ["price"], "match": { "symbol": "/^ETH/" } }
     },
     {

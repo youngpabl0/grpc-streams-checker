@@ -5,6 +5,77 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-21
+
+### Added
+- Per-stream `expectedGapMs`, the normal time between two frames. It sets
+  what the stream does not set itself: `maxGapMs` = 1.5 x `expectedGapMs`,
+  `maxFirstFrameMs` = the global `firstFrameTimeoutMs`, `timeoutMs` =
+  `maxFirstFrameMs` + (`minFrames` - 1) x `maxGapMs` + 1000. A quiet stream
+  (a frame every 2 seconds, `minFrames: 5`) is configured with one number,
+  passes at its pace, and still fails at once on a late first frame, a
+  long gap or no frame at all. Needs `minFrames` of 2 or more.
+- Config warnings, logged as `config warning` (level 40, the text in
+  `warning`) at startup and on every reload: a check budget below
+  `maxFirstFrameMs` + (`minFrames` - 1) x `maxGapMs`, where a healthy stream
+  at its limits cannot pass, and a per-stream `timeoutMs` above 5000 with no
+  `maxFirstFrameMs`, where a late first frame passes unnoticed. The config
+  still loads and the exit codes stay the same.
+- Gauge `grpc_stream_hold_consecutive_failures`: attempts in a row to open
+  the held subscription that got no frame, 0 once a frame arrives. Such
+  attempts are retries, not resets, so before no hold metric moved for a
+  held stream that never delivers.
+- Alert `GrpcStreamHoldNotDelivering` (warning): 3 or more such attempts in
+  a row for 2 minutes. The rules file now has twelve threshold alerts.
+- Demo stack: `quiet_quotes`, a frame every 2 seconds, configured with
+  `expectedGapMs` alone; `silent_quotes` sets `"maxFirstFrameMs": 1000` and
+  holds a subscription, so it fails after 1 second and fires
+  `GrpcStreamHoldNotDelivering`.
+- README: how `probesPerRun` relates to the number of replicas, time to
+  alert of `GrpcStreamHoldResetting` with a faster rule for stalls,
+  Envoy's default 15-second route timeout as a cause of resets at a fixed
+  age, and what `increase()` extrapolation does to the reset threshold.
+
+### Changed
+- `maxFirstFrameMs` and `maxGapMs` end the check when the limit runs out,
+  not when a late frame arrives. A stream with `maxFirstFrameMs` that sends
+  no frame ends with `slow_first_frame` after `maxFirstFrameMs` instead of
+  `timeout` at the end of the budget; a stream with `maxGapMs` that stalls
+  before `minFrames` frames ends with `frame_gap` `maxGapMs` after its last
+  frame instead of `insufficient_frames` at the end of the budget. The
+  error reads `no frame within 1000ms, limit 1000ms` or `no frame within
+  1500ms after frame 2, limit 1500ms`. Streams without these settings
+  behave as before.
+- `streams.example.json`: `eth_price_stream` with `"timeoutMs": 10000`
+  also sets `"maxFirstFrameMs": 2000`, so the example loads with no
+  warning.
+- Helm chart 0.10.0 with appVersion 2.8.0.
+
+### Fixed
+- `GrpcStreamErrorBudgetBurnSlow` needs at least 1 / budget checks (100 at
+  the default 99% target) in its 1d or 3d window. A checker started during
+  an outage, with no history in Prometheus, fired it within seconds: its
+  windows held only a few failed checks, a ratio of 1. With a check every
+  30 seconds it now waits about 50 minutes in that case; with history in
+  Prometheus nothing changes. `GrpcStreamErrorBudgetBurnFast` is
+  unchanged: it stays quiet while the stream is down, and the README says
+  what it does after a short outage right after a fresh start.
+
+### Upgrading
+- For streams with `maxFirstFrameMs` the result label of a silent stream
+  changes from `timeout` to `slow_first_frame`; for streams with
+  `maxGapMs` a stall changes from `insufficient_frames` to `frame_gap`.
+  `GrpcStreamDown`, the error budget alerts and the dashboard count every
+  result other than `ok` and need no change, and both results already
+  start at 0 for such streams. Queries or alerts of your own on
+  `grpc_stream_check_total{result="timeout"}` or
+  `{result="insufficient_frames"}` for these streams should add
+  `slow_first_frame` and `frame_gap`. Such checks also end sooner.
+- A config that loads may now log `config warning` lines; they change
+  nothing at run time.
+
+No metric was renamed or removed and no label or port changed.
+
 ## [2.7.1] - 2026-12-20
 
 ### Fixed

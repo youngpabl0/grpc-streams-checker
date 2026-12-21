@@ -202,13 +202,21 @@ const holdInvalidFramesTotal = new client.Counter({
   },
 });
 
+const holdConsecutiveFailures = new client.Gauge({
+  name: 'grpc_stream_hold_consecutive_failures',
+  help: 'Attempts in a row to open the held subscription that got no frame; 0 once a frame arrives.',
+  labelNames: ['stream', 'method', 'addr', 'dc'],
+  registers: [register],
+});
+
 // The rule each `expect` key of a held stream can fail with.
 const HOLD_RULES = { fields: 'missing_field', match: 'mismatch', range: 'out_of_range' };
 
 /**
  * Start the series of a held subscription at 0, so increase() sees the first
- * event: the reset counters of every reason, the frame counter, and the
- * invalid frame counter of every rule the stream's `expect` sets.
+ * event: the reset counters of every reason, the frame counter, the invalid
+ * frame counter of every rule the stream's `expect` sets, and the gauge of
+ * failed attempts in a row.
  *
  * @param {object} labels { stream, method, addr, dc }
  * @param {object} [expect] the stream's expect rules
@@ -218,6 +226,7 @@ const HOLD_RULES = { fields: 'missing_field', match: 'mismatch', range: 'out_of_
 function startHoldSeries(labels, expect) {
   for (const reason of HOLD_RESET_REASONS) holdResetsTotal.inc({ ...labels, reason }, 0);
   holdFramesTotal.inc(labels, 0);
+  holdConsecutiveFailures.set(labels, 0);
   const invalid = {};
   for (const [key, rule] of Object.entries(HOLD_RULES)) {
     if (!expect || expect[key] === undefined) continue;
@@ -240,7 +249,7 @@ function recordHoldReset(labels, reason, ageSeconds) {
 /** Remove every hold series of one stream (hold stopped by a reload). */
 function removeHoldSeries(labels) {
   holds.delete(seriesKey(labels));
-  for (const family of [holdDurationSeconds, holdLastFrame, holdFramesTotal]) family.remove(labels);
+  for (const family of [holdDurationSeconds, holdLastFrame, holdFramesTotal, holdConsecutiveFailures]) family.remove(labels);
   for (const reason of HOLD_RESET_REASONS) holdResetsTotal.remove({ ...labels, reason });
   for (const rule of Object.values(HOLD_RULES)) holdInvalidFramesTotal.remove({ ...labels, rule });
 }
@@ -355,4 +364,5 @@ module.exports = {
   holdLastFrame,
   holdFramesTotal,
   holdInvalidFramesTotal,
+  holdConsecutiveFailures,
 };

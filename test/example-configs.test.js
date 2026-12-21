@@ -25,15 +25,19 @@ const COMPOSE_DEMO = path.join(ROOT, 'deploy', 'docker-compose', 'streams.demo.j
 // working directory, which is the repo root in the quick start and in the image.
 process.chdir(ROOT);
 
-test('streams.example.json loads and validates', () => {
+test('streams.example.json loads and validates, with no config warning', () => {
   const cfg = loadConfig(EXAMPLE, {});
   assert.ok(cfg.streams.length > 0);
+  assert.deepEqual(cfg.warnings, []);
   for (const s of cfg.streams) assert.ok(s.proto, `stream "${s.name}" has a proto`);
 });
 
-test('deploy/docker-compose/streams.demo.json loads and validates', () => {
+test('deploy/docker-compose/streams.demo.json loads and validates, with no config warning', () => {
   const cfg = loadConfig(COMPOSE_DEMO, {});
   assert.ok(cfg.streams.length > 0);
+  assert.deepEqual(cfg.warnings, []);
+  const quiet = cfg.streams.find((s) => s.name === 'quiet_quotes');
+  assert.deepEqual([quiet.maxGapMs, quiet.maxFirstFrameMs, quiet.timeoutMs], [3000, 5000, 18000]);
 });
 
 function freePort() {

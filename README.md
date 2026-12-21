@@ -114,14 +114,18 @@ docker compose up --build
 | Prometheus, alert rules | <http://localhost:9090/alerts> |
 | Checker metrics | <http://localhost:4777/metrics> |
 
-The stack checks ten streams: four healthy (`btc_quotes` and `eth_quotes`, the bidirectional
-`btc_watch`, and `btc_quotes_web` over grpc-web through Envoy), one slow (`slow_quotes`: big
+The stack checks eleven streams: four healthy (`btc_quotes` and `eth_quotes`, the bidirectional
+`btc_watch`, and `btc_quotes_web` over grpc-web through Envoy), one quiet but healthy
+(`quiet_quotes`: a frame every 2 seconds, configured with [`expectedGapMs`](#timing-and-content-assertions)
+alone), one slow (`slow_quotes`: big
 inter-frame gaps, the occasional `insufficient_frames`), one with empty payloads (`broken_quotes`:
-`validation_failed`), one that opens and never sends a frame (`silent_quotes`: `timeout`), one that
+`validation_failed`), one that opens and never sends a frame (`silent_quotes`: `slow_first_frame`
+after 1 second, from `"maxFirstFrameMs": 1000`; its held subscription never gets a frame, so
+`GrpcStreamHoldNotDelivering` fires), one that
 keeps re-sending one cached, ever older tick (`stale_quotes`: `stale` under a 10-second freshness
 rule), and one flaky server (`flaky_quotes`, three probes per run) that cycles through normal, slow,
 broken, silent and `UNAVAILABLE` every 3 minutes, so failures and recoveries show up on the graphs.
-Two streams also hold a subscription open ([`hold`](#long-lived-subscription-hold)): `stalling_quotes`, whose server
+Two more streams also hold a subscription open ([`hold`](#long-lived-subscription-hold)): `stalling_quotes`, whose server
 sends frames for 20 seconds and then keeps every stream open and silent, so each check passes while
 the held stream is reset by `silence` about every 26 seconds and `GrpcStreamHoldResetting` fires
 within a few minutes; and `broken_quotes`, whose held frames all fail its `expect` rule, so
@@ -173,8 +177,9 @@ the variable at the top).
       // "transport": "grpc-web",          // call through a grpc-web proxy over HTTP (default "grpc")
       "minFrames": 3,                      // per-stream override
       "timeoutMs": 10000,                  // per-stream override
-      // "maxFirstFrameMs": 2000,          // first frame later than this -> result: slow_first_frame
-      // "maxGapMs": 3000,                 // gap between frames over this -> result: frame_gap
+      "maxFirstFrameMs": 2000,             // no first frame within this -> result: slow_first_frame
+      // "maxGapMs": 3000,                 // no next frame within this -> result: frame_gap
+      // "expectedGapMs": 2000,            // normal time between frames: derives the three above
       "intervalSeconds": 300,              // per-stream override: check this stream every 5 minutes
       // "probesPerRun": 3,                // calls per run at once, each on its own connection (1 to 100)
       // "hold": { "maxSilenceSeconds": 10 }, // also keep one subscription open, see "Long-lived subscription"
@@ -201,9 +206,24 @@ the variable at the top).
 `minFrames` frames, not only the first one. Set it above the expected time to the first frame plus
 (`minFrames` - 1) times the longest normal gap between frames, with margin. A quiet but healthy
 stream that sends a frame every 2 seconds needs more than 8 seconds plus the first-frame time for
-`minFrames: 5`; with `timeoutMs: 3000` it fails every check with `insufficient_frames`. To bound
-the first frame or the gaps on their own, use [`maxFirstFrameMs` and
-`maxGapMs`](#timing-and-content-assertions).
+`minFrames: 5`; with `timeoutMs: 3000` it fails every check with `insufficient_frames`.
+
+A stream whose budget is raised for a quiet cadence must also bound the first frame and the gaps:
+with `timeoutMs: 18000` alone, a first frame 15 seconds late or a 10-second gap still passes, and
+a silent stream fails only after 18 seconds. [`maxFirstFrameMs` and
+`maxGapMs`](#timing-and-content-assertions) bound them; `expectedGapMs` sets all three from one
+number, the normal time between two frames:
+
+```json
+{ "name": "quiet_stream", "minFrames": 5, "expectedGapMs": 2000 }
+```
+
+gives `maxGapMs` 3000 (1.5 x 2000), `maxFirstFrameMs` 5000 (the global `firstFrameTimeoutMs`) and
+`timeoutMs` 18000 (5000 + 4 x 3000 + 1000). The stream passes at its normal pace, a silent stream
+fails with `slow_first_frame` after 5 seconds, a first frame later than that or a gap over 3
+seconds fails at once. The checker logs a [config warning](#timing-and-content-assertions) for a
+budget that is too short for the stream's own limits and for a long budget with no first-frame
+limit.
 
 ### Bidirectional and client-streaming checks
 
@@ -355,7 +375,13 @@ may never fire. With `probesPerRun` one run makes that many calls of the stream 
   reach every replica on every run. When the pick is random, or other traffic moves the rotation,
   one run misses one broken replica of N with a chance of ((N-1)/N)^K for K probes: for one broken
   replica of 3, K = 3 misses it in about 30% of runs (8/27) and K = 6 in about 9% (64/729),
-  against 67% with one probe.
+  against 67% with one probe. The share of failed runs is 1 - (1 - 1/N)^K, so with K = N it is
+  still only about 63% to 70% (N from 3 up), and `grpc_stream_up` flaps: `GrpcStreamDown` needs
+  2 minutes of failed runs in a row. Make K a few times N, and watch
+  `grpc_stream_probe_success_ratio` rather than `grpc_stream_up`: with one silent replica of N it
+  stays near (N-1)/N on every run, for example
+  `max_over_time(grpc_stream_probe_success_ratio[10m]) < 1` (no run in 10 minutes had every probe
+  pass).
 - The cost: every run opens K streams at once, on K connections, and K times the server work. The
   value must be an integer from 1 to 100 (default 1, one probe, the behaviour without the
   setting); a bad value stops the checker with exit code 2 and names the stream.
@@ -395,8 +421,13 @@ periodic checks, and reports what happens to it:
   it is opened again after a backoff: 1 s, doubling up to 30 s, back to 1 s once a frame arrives.
 - A reset counts only if the held stream delivered at least one frame since it was opened. An
   attempt that gets no frame (target down, a stream that never sends) is retried with the same
-  backoff and logged, but it is no reset: the periodic check already reports that the stream gives
-  no data, and the hold metrics mean "a working subscription was cut or went silent".
+  backoff and logged, but it is no reset: the reset metrics mean "a working subscription was cut or
+  went silent". Such attempts count in the gauge `grpc_stream_hold_consecutive_failures`, attempts
+  in a row that got no frame, back to 0 on the first frame; `GrpcStreamHoldNotDelivering` fires on
+  it, so the hold reports a subscription that never delivers on its own, also for a stream
+  checked rarely. An attempt on a stream that opens and stays silent lasts `maxSilenceSeconds`, so
+  with `maxSilenceSeconds: 10` the gauge reaches 3 after about 33 seconds (10 s, then 1 s and 2 s
+  of backoff between the attempts).
 - With `expect` on the stream, every held frame is also checked against its `fields`, `match` and
   `range` rules, the same rules and wording as in a check. An invalid frame does not end or reset
   the held stream; it counts in `grpc_stream_hold_invalid_frames_total{rule}` (`missing_field`,
@@ -410,9 +441,10 @@ periodic checks, and reports what happens to it:
   15 min, 1 h, 6 h, 1 d: a proxy that cuts streams at one fixed age puts every observation in one
   bucket), `grpc_stream_hold_last_frame_timestamp_seconds` (absent until the first frame),
   `grpc_stream_hold_frames_total` (its rate is the cadence a subscribed client sees, invalid frames
-  included) and, for a stream with `expect`, `grpc_stream_hold_invalid_frames_total{rule}` (the
-  rules its `expect` sets start at 0). The last three are read from memory at scrape time, so a
-  fast stream costs no metric update per frame.
+  included), `grpc_stream_hold_consecutive_failures` (starts at 0) and, for a stream with `expect`,
+  `grpc_stream_hold_invalid_frames_total{rule}` (the rules its `expect` sets start at 0). The last
+  frame time and the two frame counters are read from memory at scrape time, so a fast stream
+  costs no metric update per frame.
 
   ```promql
   # age of the data a subscribed client has, in seconds
@@ -423,7 +455,14 @@ periodic checks, and reports what happens to it:
 
 - The alert `GrpcStreamHoldResetting` (warning) fires when the held subscription of a stream was
   reset 3 times or more in 30 minutes, `GrpcStreamHoldInvalidFrames` (warning) when its frames kept
-  failing the `expect` rules for 5 minutes; see [Alerting](#alerting). There is no alert on the age of
+  failing the `expect` rules for 5 minutes, `GrpcStreamHoldNotDelivering` (warning) when 3 or more
+  attempts in a row got no frame for 2 minutes; see [Alerting](#alerting).
+- Resets at one fixed age usually come from a proxy. Envoy's route `timeout` defaults to 15 seconds
+  and covers the whole response, a stream included: behind a route with no `timeout` field every
+  held stream is cut about 15 seconds after it opens, with reason `error`, and
+  `grpc_stream_hold_duration_seconds` puts every reset into the bucket from 15 to 30 seconds. Set
+  `timeout: 0s` on routes that carry long-lived streams (and bound them with `max_stream_duration`
+  if needed). There is no alert on the age of
   the last frame: after a `silence` reset the stream is opened again and the age drops, so the age
   alone flaps. Use the expression above on dashboards.
 - Log lines: `held stream reset` (level 40) for every reset, with the stream labels and `reason`,
@@ -541,8 +580,8 @@ reports `stale`. The alert `GrpcStreamDataStale` fires on repeated stale checks.
 
 ### Timing and content assertions
 
-Four optional per-stream settings turn what a check measures into pass or fail. All are off
-unless set:
+Four optional per-stream settings turn what a check measures into pass or fail, and
+`expectedGapMs` sets the timing ones from one number. All are off unless set:
 
 ```json
 {
@@ -559,11 +598,18 @@ unless set:
 ```
 
 - `maxFirstFrameMs`: the first frame must arrive within this many ms, else `result="slow_first_frame"`.
-  Use it when a slow start matters before the whole budget runs out. A stream with no frame at all
-  still ends with `timeout`. Must be below `timeoutMs`.
-- `maxGapMs`: no two consecutive frames may be further apart, else `result="frame_gap"` (checked when
-  the later frame arrives). Use it for streams with a steady cadence; a stream that goes silent for
-  good still ends with `insufficient_frames` or `timeout`.
+  The check ends when the limit runs out, not when a late frame comes, so a stream with no frame at
+  all also ends with `slow_first_frame` after `maxFirstFrameMs` (error `no frame within 1000ms,
+  limit 1000ms`), not with `timeout` at the end of the budget. Must be below `timeoutMs`.
+- `maxGapMs`: no two consecutive frames may be further apart, else `result="frame_gap"`. While the
+  check still waits for frames, it ends `maxGapMs` after the last frame if no next one came (error
+  `no frame within 1500ms after frame 2, limit 1500ms`), so a stream that stalls after a few frames
+  fails at once with `frame_gap`, not with `insufficient_frames` at the end of the budget. Use it
+  for streams with a steady cadence.
+- `expectedGapMs`: the normal time between two frames of the stream. It sets what the stream does
+  not set itself: `maxGapMs` = 1.5 x `expectedGapMs`, `maxFirstFrameMs` = the global
+  `firstFrameTimeoutMs`, `timeoutMs` = `maxFirstFrameMs` + (`minFrames` - 1) x `maxGapMs` + 1000.
+  Values set on the stream win. It needs `minFrames` of 2 or more.
 - `expect.changes`: each listed field (dotted path) must take at least two different values among
   the frames of one check, else `result="validation_failed"` with `rule="frozen"`. Use it for
   sequence numbers, timestamps and other fields that change with every frame: a field that may
@@ -578,6 +624,14 @@ client-streaming call has one response, so there they end the check with `result
 `maxFirstFrameMs` and `expect.range` apply to its response. The measured time to first frame and
 gap stay in the metrics and the check log for `slow_first_frame` and `frame_gap` checks. A bad
 value stops the checker with exit code 2 and names the setting.
+
+Two settings load but cannot work as meant; the checker logs them as `config warning` (level 40,
+the text in `warning`) at startup and on every reload, and runs on with the same exit codes:
+
+- the budget is below `maxFirstFrameMs` + (`minFrames` - 1) x `maxGapMs` (below (`minFrames` - 1)
+  x `maxGapMs` when only the gap is set): a healthy stream at its limits cannot pass;
+- a per-stream `timeoutMs` above 5000 with no `maxFirstFrameMs`: a first frame that late passes
+  unnoticed.
 
 ### Server reflection (no `.proto` files)
 
@@ -695,6 +749,7 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 | `grpc_stream_hold_duration_seconds` | histogram | how long the held subscription lived before each reset |
 | `grpc_stream_hold_last_frame_timestamp_seconds` | gauge | when the held subscription last got a frame; absent until the first frame |
 | `grpc_stream_hold_frames_total` | counter | frames received on the held subscription |
+| `grpc_stream_hold_consecutive_failures` | gauge | attempts in a row to open the held subscription that got no frame; 0 once a frame arrives; starts at 0 |
 | `grpc_stream_hold_invalid_frames_total{rule}` | counter | held frames that failed the stream's `expect` rules: `missing_field`/`mismatch`/`out_of_range`; only for streams with `expect` |
 | `grpc_stream_last_success_timestamp_seconds` | gauge | when this stream last fully passed |
 | `grpc_stream_last_run_timestamp_seconds` | gauge | when the checker last completed a check of any stream |
@@ -703,7 +758,7 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 ## Alerting
 
 Ready-made Prometheus rules ship in
-[`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): eleven threshold
+[`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): twelve threshold
 alerts with severities, `for:` windows, and runbook-style descriptions, plus two error budget alerts
 and the recording rules they use, copy-paste compatible with plain Prometheus `rule_files:` and with
 a prometheus-operator `PrometheusRule`.
@@ -712,7 +767,8 @@ The two kinds of alerts answer different questions:
 
 - **Threshold alerts** (`GrpcStreamDown`, `GrpcStreamFirstFrameSlow`, `GrpcStreamStuttering`,
   `GrpcStreamPayloadInvalid`, `GrpcStreamDataStale`, `GrpcStreamErrors`,
-  `GrpcStreamHoldResetting`, `GrpcStreamHoldInvalidFrames`, `GrpcStreamNoRecentSuccess`,
+  `GrpcStreamHoldResetting`, `GrpcStreamHoldInvalidFrames`, `GrpcStreamHoldNotDelivering`,
+  `GrpcStreamNoRecentSuccess`,
   `GrpcStreamsCheckerDead`,
   `GrpcStreamSeriesAbsent`): a stream or the checker is broken now.
 - **Error budget alerts** (`GrpcStreamErrorBudgetBurnFast`, `GrpcStreamErrorBudgetBurnSlow`): failed
@@ -722,8 +778,8 @@ The two kinds of alerts answer different questions:
 `GrpcStreamDown` (`grpc_stream_up == 0` for 2 minutes) fires after at least 5 failed checks in a row
 at the default 30-second interval, 6 when the first failure falls between two rule evaluations.
 Per-stream limits in the config ([`maxFirstFrameMs`, `maxGapMs`](#timing-and-content-assertions))
-fail the check itself, so `GrpcStreamDown` and the error budget alerts react to a slow first frame or
-a gap on that stream; `GrpcStreamFirstFrameSlow` and `GrpcStreamStuttering` keep one global
+fail the check itself, as soon as the limit runs out, so `GrpcStreamDown` and the error budget
+alerts react to a slow first frame or a gap on that stream; `GrpcStreamFirstFrameSlow` and `GrpcStreamStuttering` keep one global
 threshold for all streams. A stream with [`probesPerRun`](#several-probes-per-run) fails a check when
 any probe fails; if `GrpcStreamDown` fires while `grpc_stream_probe_success_ratio` of that stream is
 between 0 and 1, some replicas behind the balancer answer and some do not.
@@ -738,11 +794,38 @@ stop, it resolves when 30 minutes hold fewer than 3. Two or three resets in 30 m
 separate deploys or restarts can fire it too; raise the threshold if your deploys come that often.
 The description points to the counter by `reason` and the duration histogram.
 
+Time to alert for a stall: a held stream that stalls T seconds after it opens is reset once per
+T + `maxSilenceSeconds` (plus the 1-second backoff), and the alert needs 3 resets, so it fires
+roughly 3 x (T + `maxSilenceSeconds`) after the stall begins: about 80 seconds for the demo's
+`stalling_quotes` (T = 20, `maxSilenceSeconds` = 5), about 15 minutes for a stream that stalls
+after 5 minutes. For streams whose stall is the main risk, a faster rule of your own:
+
+```yaml
+- alert: GrpcStreamHoldStalling
+  expr: increase(grpc_stream_hold_resets_total{reason="silence"}[5m]) >= 2
+  labels:
+    severity: warning
+```
+
+`increase()` extrapolates the samples it has to the edges of its window. Shortly after a start,
+with the reset counters at 0 in the first samples, 2 resets in the samples can count as 3 or more,
+so `GrpcStreamHoldResetting` can fire with 2 resets seen; the threshold is on the extrapolated
+value.
+
 `GrpcStreamHoldInvalidFrames` (warning) watches streams with both `hold` and `expect`:
 `sum by (stream, method, addr, dc) (increase(grpc_stream_hold_invalid_frames_total[5m])) > 0` for 5
 minutes, so it fires when invalid frames keep arriving on the held subscription for about 5
 minutes, and a single bad frame does not fire it. Fresh streams may pass every check meanwhile;
-when they fail too, `GrpcStreamPayloadInvalid` and `GrpcStreamDown` fire as well.
+when they fail too, the periodic check with the same `expect` reports the fault at once: the first
+failed check fires `GrpcStreamPayloadInvalid`, and `GrpcStreamDown` follows after 2 minutes.
+
+`GrpcStreamHoldNotDelivering` (warning) watches streams with `hold`:
+`grpc_stream_hold_consecutive_failures >= 3` for 2 minutes. Attempts that get no frame are no
+resets, so `GrpcStreamHoldResetting` never fires for a subscription that never delivers; this alert
+does. With a silent stream and `maxSilenceSeconds: 10` the gauge reaches 3 after about 33 seconds
+and the alert fires 2 minutes after the first rule evaluation that sees it; with a target that refuses connections the attempts fail at once and the
+backoff (1, 2, 4 s) reaches 3 within seconds. The periodic check of the same stream usually fires
+`GrpcStreamDown` too.
 
 ### Error budget alerts
 
@@ -765,6 +848,17 @@ The alerts follow the multiwindow, multi-burn-rate method of the Google SRE Work
 Both windows must be above the threshold. The long window decides that enough budget is gone, so a
 short burst of failures does not page; the short window makes the alert resolve soon after the
 failures stop.
+
+`GrpcStreamErrorBudgetBurnSlow` also needs at least 1 / budget checks in its long window, 100 at
+the default 99% target (`sum by (stream, method, addr, dc) (increase(grpc_stream_check_total[1d]))
+>= 1 / scalar(grpc_stream:slo_error_budget:ratio)`, the same over 3d): with fewer checks one failed
+check alone is the whole budget. Without it, a checker started during an outage, with no history in
+Prometheus, fired the ticket alert within seconds: the 1d and 3d windows held only its few failed
+checks, a ratio of 1. With a check every 30 seconds the guard holds for the first 50 minutes. A
+stream checked less often than about every 15 minutes (fewer than 100 checks a day) can fire it
+only through the 3d window, and one checked less often than about every 43 minutes not at all;
+lower the guard in your copy of the rules if you need the ticket alert for such streams. After a restart with history in Prometheus the windows still hold the older checks,
+and nothing changes.
 
 The default SLO target is **99% of checks pass**, so the budget is 1% of checks: about 7 hours of
 failed checks in 30 days. For a stream checked every 30 seconds (120 checks an hour) that means:
@@ -791,6 +885,14 @@ failed (`grpc_stream_up == 0`): a stream that is down pages through `GrpcStreamD
 outage ends, the fast burn alert can still fire while the 5m or 30m window holds the last failures
 (up to 30 minutes); if that is a second page for you, inhibit it in Alertmanager while
 `GrpcStreamDown` fires for the same `stream`, or route it by `alertname`.
+
+A restart of the checker during an outage changes nothing while the stream is down: the fast burn
+alert stays quiet as long as `grpc_stream_up == 0`. With no history in Prometheus (a new checker),
+its windows hold only the checks since the start, so a short outage right after the start weighs
+more: 6 failed checks at a 30-second interval, then passes, page within minutes of the recovery
+and until the failures leave the 30m window, about 30 minutes after they began, where a day of passed checks before would
+have kept the 6h share at 0.8%. Silence the burn-rate alerts for the first hour of a new checker if
+that matters to you.
 
 ### Streams checked less often
 
@@ -863,7 +965,7 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
 
 Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
 and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.9.1 -f my-values.yaml`.
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.10.0 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.

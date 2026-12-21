@@ -77,6 +77,17 @@ test('a valid reload swaps the stream set, reschedules it and removes the series
   assert.ok(lines.some((l) => l.startsWith('grpc_stream_check_total') && l.includes('stream="c"') && l.includes('result="timeout"') && l.endsWith(' 0')));
 });
 
+test('a reload logs the warnings of the new config', async (t) => {
+  const { file, runner } = setup(t, 'reload-warn', ['a']);
+  const warnings = [];
+  mock.method(logger, 'warn', (obj, msg) => warnings.push([msg, obj.warning]));
+  fs.writeFileSync(file, JSON.stringify({ addr: 'x:1', dc: 'reload-warn', streams: [{ ...stream('a'), timeoutMs: 8000 }] }));
+  assert.equal(await runner.reload(file), true);
+  assert.deepEqual(warnings.filter(([msg]) => msg === 'config warning'), [
+    ['config warning', 'stream "a": "timeoutMs" 8000 with no "maxFirstFrameMs": a first frame up to 8000 ms late passes unnoticed; set "maxFirstFrameMs" or "expectedGapMs"'],
+  ]);
+});
+
 test('a stream whose labels change loses its old series', async (t) => {
   const { file, runner } = setup(t, 'reload-dc-old', ['a']);
   await flush();
@@ -219,6 +230,14 @@ test('holds: kept over a reload when unchanged, else stopped with their series r
   }
   assert.equal(await value('grpc_stream_hold_frames_total', 'a'), 0);
   assert.equal(await value('grpc_stream_hold_last_frame_timestamp_seconds', 'a'), undefined, 'absent until the first frame');
+  assert.equal(await value('grpc_stream_hold_consecutive_failures', 'a'), 0);
+
+  // attempts with no frame are no resets; the gauge counts them in a row, the first frame sets it back to 0
+  for (const failures of [1, 2, 3]) emit.c({ type: 'retry', failures, code: 'UNAVAILABLE', error: 'down', delayMs: 1000 });
+  assert.equal(await value('grpc_stream_hold_consecutive_failures', 'c'), 3);
+  assert.equal(await value('grpc_stream_hold_resets_total', 'c', 'reason="error"'), 0);
+  emit.c({ type: 'delivering' });
+  assert.equal(await value('grpc_stream_hold_consecutive_failures', 'c'), 0);
 
   emit.a({ type: 'delivering' });
   emit.a({ type: 'frame', time: 1700000000500 });
@@ -228,6 +247,8 @@ test('holds: kept over a reload when unchanged, else stopped with their series r
   emit.b({ type: 'reset', reason: 'silence', code: null, error: 'quiet', ageSeconds: 14, frames: 3 });
   assert.equal(await value('grpc_stream_hold_resets_total', 'a', 'reason="error"'), 1);
   assert.equal(await value('grpc_stream_hold_resets_total', 'a', 'reason="silence"'), 0);
+  assert.equal(await value('grpc_stream_hold_consecutive_failures', 'a'), 1);
+  emit.b({ type: 'retry', failures: 1, code: 'UNAVAILABLE', error: 'down', delayMs: 1000 });
   assert.equal(await value('grpc_stream_hold_frames_total', 'a'), 2);
   assert.equal(await value('grpc_stream_hold_frames_total', 'a'), 2, 'collecting twice adds nothing');
   assert.equal(await value('grpc_stream_hold_last_frame_timestamp_seconds', 'a'), 1700000001);
@@ -243,6 +264,8 @@ test('holds: kept over a reload when unchanged, else stopped with their series r
   assert.equal(await value('grpc_stream_hold_resets_total', 'a', 'reason="error"'), 1, 'a kept its hold and its series');
   assert.equal(await value('grpc_stream_hold_resets_total', 'b', 'reason="silence"'), 0, 'b started again from 0');
   assert.equal(await value('grpc_stream_hold_duration_seconds_count', 'b'), undefined);
+  assert.equal(await value('grpc_stream_hold_consecutive_failures', 'b'), 0, 'b started again from 0');
+  assert.equal(await value('grpc_stream_hold_consecutive_failures', 'a'), 1, 'a kept its gauge');
   assert.equal((await exported(dc)).some((l) => l.startsWith('grpc_stream_hold') && l.includes('stream="c"')), false);
   assert.equal(await value('grpc_stream_hold_frames_total', 'd'), 0);
 

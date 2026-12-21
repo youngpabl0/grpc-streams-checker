@@ -12,10 +12,13 @@
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 const { checkStream } = require('../src/checker');
+const { loadConfig } = require('../src/config');
 const { LOADER_OPTS } = require('../src/reflection');
 
 const PROTO = path.join(__dirname, '..', 'examples', 'price.proto');
@@ -51,16 +54,17 @@ function priceStream(call) {
 
   // default: healthy, a frame every 20ms. SLOW_FIRST: the first frame after 400ms;
   // GAP: 400ms between frames 2 and 3; FROZEN: the price never changes;
-  // NEGATIVE: a price of -1.
+  // NEGATIVE: a price of -1; QUIET: a frame every 400ms; QUIET_LATE: the same,
+  // the first frame after 800ms.
   let n = 0;
   let timer;
   const next = () => {
     n += 1;
     const price = { FROZEN: 1, NEGATIVE: -1 }[mode] ?? 100 + Math.random();
     call.write({ symbol: mode, price, ts: Date.now() });
-    timer = setTimeout(next, mode === 'GAP' && n === 2 ? 400 : 20);
+    timer = setTimeout(next, (mode === 'GAP' && n === 2) || mode.startsWith('QUIET') ? 400 : 20);
   };
-  timer = setTimeout(next, mode === 'SLOW_FIRST' ? 400 : 20);
+  timer = setTimeout(next, { SLOW_FIRST: 400, QUIET: 400, QUIET_LATE: 800 }[mode] ?? 20);
   call.on('cancelled', () => clearTimeout(timer));
   call.on('error', () => clearTimeout(timer));
 }
@@ -306,13 +310,20 @@ test('"requests" on a server-streaming method and "teardown" on a client stream 
   assert.match(client.error, /"teardown" needs a bidirectional method/);
 });
 
-test('maxFirstFrameMs: a first frame later than the limit -> slow_first_frame with the measured time', async () => {
-  const out = await checkStream(streamDef('SLOW_FIRST', { maxFirstFrameMs: 200 }), opts({ minFrames: 3 }));
+// Wall time of one check, in ms.
+async function timed(def, options) {
+  const started = Date.now();
+  const out = await checkStream(def, options);
+  return { out, ms: Date.now() - started };
+}
+
+test('maxFirstFrameMs: no frame by the limit -> slow_first_frame at the limit, not when the late frame comes', async () => {
+  const { out, ms } = await timed(streamDef('SLOW_FIRST', { maxFirstFrameMs: 200 }), opts({ minFrames: 3 }));
   assert.equal(out.result, 'slow_first_frame');
-  assert.equal(out.frames, 1);
-  assert.ok(out.firstFrameMs >= 300, `firstFrameMs=${out.firstFrameMs}`);
-  assert.match(out.error, /first frame after \d+ms, limit 200ms/);
+  assert.equal(out.frames, 0);
+  assert.match(out.error, /^no frame within 200ms, limit 200ms$/);
   assert.equal(out.failedRule, null);
+  assert.ok(ms >= 190 && ms < 380, `the check took ${ms}ms; the first frame comes at 400ms`);
 });
 
 test('maxFirstFrameMs: a first frame within the limit passes; without the limit the slow stream passes too', async () => {
@@ -322,9 +333,58 @@ test('maxFirstFrameMs: a first frame within the limit passes; without the limit 
   assert.equal(unset.result, 'ok', unset.error);
 });
 
-test('maxFirstFrameMs: a stream with no frame at all still ends with timeout', async () => {
-  const out = await checkStream(streamDef('SILENT', { maxFirstFrameMs: 100 }), opts({ timeoutMs: 400 }));
-  assert.equal(out.result, 'timeout');
+test('maxFirstFrameMs: a stream with no frame at all ends with slow_first_frame at the limit, not at the budget', async () => {
+  const { out, ms } = await timed(streamDef('SILENT', { maxFirstFrameMs: 100 }), opts({ timeoutMs: 1500 }));
+  assert.equal(out.result, 'slow_first_frame');
+  assert.equal(out.frames, 0);
+  assert.ok(ms >= 90 && ms < 800, `the check took ${ms}ms`);
+  const unset = await checkStream(streamDef('SILENT'), opts({ timeoutMs: 300 }));
+  assert.equal(unset.result, 'timeout', 'without the limit nothing changes');
+});
+
+test('maxGapMs: one frame, then silence -> frame_gap at the limit after that frame, not insufficient_frames at the budget', async () => {
+  const { out, ms } = await timed(streamDef('ONE_THEN_HANG', { maxGapMs: 150 }), opts({ minFrames: 3, timeoutMs: 1500 }));
+  assert.equal(out.result, 'frame_gap');
+  assert.equal(out.frames, 1);
+  assert.match(out.error, /^no frame within 150ms after frame 1, limit 150ms$/);
+  assert.ok(out.maxGapMs >= 140, `maxGapMs=${out.maxGapMs}`);
+  assert.ok(ms >= 140 && ms < 800, `the check took ${ms}ms`);
+  const unset = await checkStream(streamDef('ONE_THEN_HANG'), opts({ minFrames: 3, timeoutMs: 300 }));
+  assert.equal(unset.result, 'insufficient_frames', 'without the limit nothing changes');
+});
+
+test('maxFirstFrameMs and maxGapMs: a stream within both limits passes', async () => {
+  const ok = await checkStream(streamDef('OK', { maxFirstFrameMs: 300, maxGapMs: 200 }), opts({ minFrames: 5 }));
+  assert.equal(ok.result, 'ok', ok.error);
+});
+
+// expectedGapMs through loadConfig: 400 ms cadence, firstFrameTimeoutMs 600, minFrames 5
+// -> maxGapMs 600, maxFirstFrameMs 600, budget 600 + 4 x 600 + 1000 = 4000 ms.
+function quietCheck(symbol) {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-quiet-')), 'streams.json');
+  fs.writeFileSync(file, JSON.stringify({
+    addr, tls: false, firstFrameTimeoutMs: 600, minFrames: 5, streams: [{ ...streamDef(symbol), expectedGapMs: 400 }],
+  }));
+  const cfg = loadConfig(file, {});
+  const s = cfg.streams[0];
+  assert.deepEqual([s.maxGapMs, s.maxFirstFrameMs, s.timeoutMs], [600, 600, 4000]);
+  assert.deepEqual(cfg.warnings, []);
+  return timed(s, opts({ minFrames: cfg.minFrames, timeoutMs: s.timeoutMs }));
+}
+
+test('expectedGapMs: a quiet stream (a frame every 400 ms) passes with the derived budget', async () => {
+  const { out } = await quietCheck('QUIET');
+  assert.equal(out.result, 'ok', out.error);
+  assert.equal(out.frames, 5);
+});
+
+test('expectedGapMs: a silent stream fails at the first-frame limit; a first frame at 800 ms fails slow_first_frame', async () => {
+  for (const symbol of ['SILENT', 'QUIET_LATE']) {
+    const { out, ms } = await quietCheck(symbol);
+    assert.equal(out.result, 'slow_first_frame', symbol);
+    assert.match(out.error, /^no frame within 600ms, limit 600ms$/);
+    assert.ok(ms >= 590 && ms < 790, `${symbol}: the check took ${ms}ms`);
+  }
 });
 
 test('maxGapMs: a gap over the limit -> frame_gap, though minFrames fits in the budget', async () => {
@@ -332,11 +392,12 @@ test('maxGapMs: a gap over the limit -> frame_gap, though minFrames fits in the 
   assert.equal(unset.result, 'ok', unset.error);
   assert.ok(unset.maxGapMs >= 300, `maxGapMs=${unset.maxGapMs}`);
 
-  const out = await checkStream(streamDef('GAP', { maxGapMs: 150 }), opts({ minFrames: 5 }));
+  const { out, ms } = await timed(streamDef('GAP', { maxGapMs: 150 }), opts({ minFrames: 5 }));
   assert.equal(out.result, 'frame_gap');
-  assert.equal(out.frames, 3);
-  assert.ok(out.maxGapMs >= 300, `maxGapMs=${out.maxGapMs}`);
-  assert.match(out.error, /\d+ms between frames 2 and 3, limit 150ms/);
+  assert.equal(out.frames, 2);
+  assert.ok(out.maxGapMs >= 140 && out.maxGapMs < 300, `maxGapMs=${out.maxGapMs}`);
+  assert.match(out.error, /^no frame within 150ms after frame 2, limit 150ms$/);
+  assert.ok(ms < 400, `the check took ${ms}ms; frame 3 comes about 440ms after the start`);
   const steady = await checkStream(streamDef('OK', { maxGapMs: 150 }), opts({ minFrames: 5 }));
   assert.equal(steady.result, 'ok', steady.error);
 });

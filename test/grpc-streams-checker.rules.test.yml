@@ -389,7 +389,7 @@ tests:
   # Error budget, healthy and absent data. "healthy" passes every check and
   # has a failure series that never moves; "fresh" never failed, so it has
   # no failure series at all: both get a ratio of 0 and never alert.
-  # "paused" failed half its checks for 30 minutes, then stopped being
+  # "paused" failed half its 120 checks of 30 minutes, then stopped being
   # checked: windows without checks give no ratio (no NaN) and no alert.
   - interval: 1m
     input_series:
@@ -402,9 +402,9 @@ tests:
       - series: 'grpc_stream_up{stream="paused", method="PriceStream", addr="x:1", dc="dev"}'
         values: '1x200'
       - series: 'grpc_stream_check_total{stream="paused", method="PriceStream", addr="x:1", dc="dev", result="ok"}'
-        values: '0+1x30 30x170'
+        values: '0+2x30 60x170'
       - series: 'grpc_stream_check_total{stream="paused", method="PriceStream", addr="x:1", dc="dev", result="timeout"}'
-        values: '0+1x30 30x170'
+        values: '0+2x30 60x170'
     alert_rule_test:
       - eval_time: 30m
         alertname: GrpcStreamErrorBudgetBurnSlow
@@ -688,3 +688,148 @@ tests:
                 Frames on zeroed (dev) failed payload validation (mismatch) in
                 the last 10 minutes. The stream is up but the data is wrong;
                 correlate with recent deploys.
+
+  # A checker started during an outage, with no history in Prometheus, every
+  # 30 seconds. "outage" fails every check from the start: GrpcStreamDown
+  # fires, while GrpcStreamErrorBudgetBurnSlow waits until the 1d window
+  # holds 100 checks (1 / budget), about 50 minutes, and then fires on a
+  # real burn. Before, its ratio of a handful of failed checks was 1 and it
+  # fired at once.
+  - interval: 30s
+    input_series:
+      - series: 'grpc_stream_up{stream="outage", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '0x150'
+      - series: 'grpc_stream_check_total{stream="outage", method="PriceStream", addr="x:1", dc="dev", result="ok"}'
+        values: '0x150'
+      - series: 'grpc_stream_check_total{stream="outage", method="PriceStream", addr="x:1", dc="dev", result="timeout"}'
+        values: '0+1x150'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GrpcStreamErrorBudgetBurnSlow
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: GrpcStreamErrorBudgetBurnSlow
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: GrpcStreamDown
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamDown
+              severity: critical
+              stream: outage
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream outage is not serving valid data'
+              description: >-
+                Stream outage on x:1 (dev) failed its last checks for 2 minutes:
+                no frames, fewer frames than required, a first frame or a gap
+                over the stream's limits, or payload validation failures. Check
+                grpc_stream_check_total{stream="outage"} by result for the exact
+                failure mode. With probesPerRun above 1 a check fails when any of
+                its probes fails; grpc_stream_probe_success_ratio{stream="outage"}
+                between 0 and 1 means some replicas behind the balancer answer
+                and some do not.
+      - eval_time: 55m
+        alertname: GrpcStreamErrorBudgetBurnSlow
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamErrorBudgetBurnSlow
+              severity: warning
+              stream: outage
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream outage is spending its error budget (100% of checks failed)'
+              description: >-
+                100% of the checks of outage on x:1 (dev) failed over the last day
+                or the last 3 days, 3 or 1 times the error budget, and the last
+                hours confirm it. The failures are too few or too spread out to
+                page, but the 30-day budget runs out if this goes on.
+    promql_expr_test:
+      - expr: stream:grpc_stream_check_failures:ratio_rate1d{stream="outage"}
+        eval_time: 1m
+        exp_samples:
+          - labels: 'stream:grpc_stream_check_failures:ratio_rate1d{stream="outage", method="PriceStream", addr="x:1", dc="dev"}'
+            value: 1
+
+  # The held subscription never gets a frame, scraped every 15s. "dark" is
+  # reopened with the backoff (failures 1, 2, 3, ...): 3 in a row at 45s,
+  # pending from the 1m evaluation, firing at 3m. "fine" stays at 0;
+  # "blip" fails twice, then gets a frame: never fires.
+  - interval: 15s
+    input_series:
+      - series: 'grpc_stream_hold_consecutive_failures{stream="dark", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '0 1 2 3 3 4 4 4 5x40'
+      - series: 'grpc_stream_hold_consecutive_failures{stream="fine", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '0x48'
+      - series: 'grpc_stream_hold_consecutive_failures{stream="blip", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '0 1 2 0x45'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: GrpcStreamHoldNotDelivering
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: GrpcStreamHoldNotDelivering
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamHoldNotDelivering
+              severity: warning
+              stream: dark
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream dark: held subscription got no frame in 5 attempts in a row'
+              description: >-
+                The subscription the checker keeps open on dark (x:1, dev) has
+                been opened again and again without getting a single frame:
+                the target is down or the stream opens and stays silent.
+                Clients that subscribe now get no data. See the "held stream
+                got no frame" log line for the gRPC status, and
+                grpc_stream_check_total{stream="dark"} by result for the
+                periodic check.
+
+  # The same fresh start, "blink" fails its first 6 checks (3 minutes) and
+  # then passes. The fast burn alert stays quiet while the stream is down.
+  # After the recovery it pages: the 6h window holds hardly more checks
+  # than the 30 minutes since the start, so 6 failed checks are far above
+  # 6 times the budget, and it resolves only when the failures leave the
+  # 30m window. With a day of passed checks before, the same 6 failures
+  # would be 0.8% of the 6h window and would not page.
+  - interval: 30s
+    input_series:
+      - series: 'grpc_stream_up{stream="blink", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '0x5 1x145'
+      - series: 'grpc_stream_check_total{stream="blink", method="PriceStream", addr="x:1", dc="dev", result="ok"}'
+        values: '0x5 1+1x145'
+      - series: 'grpc_stream_check_total{stream="blink", method="PriceStream", addr="x:1", dc="dev", result="timeout"}'
+        values: '1+1x5 6x145'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamErrorBudgetBurnFast
+              severity: critical
+              stream: blink
+              method: PriceStream
+              addr: x:1
+              dc: dev
+            exp_annotations:
+              summary: 'gRPC stream blink is burning its error budget fast (8.397% of checks failed)'
+              description: >-
+                8.397% of the checks of blink on x:1 (dev) failed over the last
+                hour or the last 6 hours, 14.4 or 6 times the error budget, and
+                the failures go on. At this pace the 30-day budget is gone in
+                about 2 or 5 days. The stream passes some checks and fails
+                others: look at grpc_stream_check_total{stream="blink"} by
+                result.
+      - eval_time: 31m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts: []

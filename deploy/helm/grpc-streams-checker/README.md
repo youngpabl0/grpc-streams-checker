@@ -5,8 +5,8 @@ monitoring for gRPC streams (server-side, bidirectional and client-side, nativel
 grpc-web). It opens every stream like a real client, demands real frames with valid payloads, and
 exports Prometheus metrics you can page on.
 
-Chart version 0.9.x is versioned separately from the application; this chart runs application
-version 2.7.1 (`appVersion`).
+Chart version 0.10.x is versioned separately from the application; this chart runs application
+version 2.8.0 (`appVersion`).
 
 ## What the chart installs
 
@@ -15,7 +15,7 @@ version 2.7.1 (`appVersion`).
 - a Deployment with liveness (`/healthz`) and readiness (`/metrics`) probes, `25m/96Mi` requests,
   `200m/256Mi` limits and a hardened securityContext (non-root, read-only rootfs, no capabilities);
 - a Service exposing `/metrics` on port 4777;
-- optionally a ServiceMonitor and a PrometheusRule with the shipped alert rules: eleven
+- optionally a ServiceMonitor and a PrometheusRule with the shipped alert rules: twelve
   threshold alerts and two error budget alerts (prometheus-operator).
 
 Pods roll on `helm upgrade` when the config or the protos change (a checksum annotation).
@@ -29,21 +29,21 @@ Pods roll on `helm upgrade` when the config or the protos change (a checksum ann
 ## Install
 
 ```bash
-helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.9.1 \
+helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.10.0 \
   --namespace monitoring --create-namespace \
   -f my-values.yaml
 ```
 
-The default image is `ghcr.io/youngpabl0/grpc-streams-checker:2.7.1` (linux/amd64, linux/arm64).
+The default image is `ghcr.io/youngpabl0/grpc-streams-checker:2.8.0` (linux/amd64, linux/arm64).
 The image and the chart are published to ghcr.io on every release.
 To run your own build, set `image.repository` and `image.tag`.
 
 ## Configuring streams
 
 `config` is rendered as `streams.json`, with the same schema as
-[`streams.example.json`](https://github.com/youngpabl0/grpc-streams-checker/blob/v2.7.1/streams.example.json);
+[`streams.example.json`](https://github.com/youngpabl0/grpc-streams-checker/blob/v2.8.0/streams.example.json);
 every key is described in the
-[Configuration](https://github.com/youngpabl0/grpc-streams-checker/blob/v2.7.1/README.md#configuration)
+[Configuration](https://github.com/youngpabl0/grpc-streams-checker/blob/v2.8.0/README.md#configuration)
 section of the README. A minimal `my-values.yaml`:
 
 ```yaml
@@ -116,7 +116,7 @@ See [`values.yaml`](values.yaml) for every key with comments.
 
 The metrics (`grpc_stream_*` and `grpc_streams_checker_build_info`) and the alert rules, with the error budget alerts and their SLO
 target, are described in the
-[README](https://github.com/youngpabl0/grpc-streams-checker/blob/v2.7.1/README.md#alerting).
+[README](https://github.com/youngpabl0/grpc-streams-checker/blob/v2.8.0/README.md#alerting).
 A Grafana dashboard ships in
 [`deploy/grafana/`](https://github.com/youngpabl0/grpc-streams-checker/tree/main/deploy/grafana).
 

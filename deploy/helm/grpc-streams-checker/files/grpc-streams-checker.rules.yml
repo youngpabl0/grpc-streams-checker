@@ -13,8 +13,8 @@
 # failure falls between two rule evaluations (see the rules unit tests).
 # Streams checked less often than every few minutes (a per-stream
 # intervalSeconds) see the README, section Alerting.
-# GrpcStreamHoldResetting and GrpcStreamHoldInvalidFrames watch the
-# long-lived subscription of streams with "hold" in the config; without
+# GrpcStreamHoldResetting, GrpcStreamHoldInvalidFrames and
+# GrpcStreamHoldNotDelivering watch the long-lived subscription of streams with "hold" in the config; without
 # such streams they never fire.
 #
 # The threshold alerts say that a stream is broken now. The error budget
@@ -184,6 +184,29 @@ groups:
             by rule and the "held stream frame failed validation" log line.
 
       # ------------------------------------------------------------------
+      # The held subscription gets no frame at all: every attempt to open
+      # it (streams with "hold") ended without a frame, 3 or more in a row,
+      # for 2 minutes. Such attempts are retries, not resets, so
+      # GrpcStreamHoldResetting stays quiet; the periodic check of the same
+      # stream usually fails too and fires GrpcStreamDown.
+      # ------------------------------------------------------------------
+      - alert: GrpcStreamHoldNotDelivering
+        expr: grpc_stream_hold_consecutive_failures >= 3
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'gRPC stream {{ $labels.stream }}: held subscription got no frame in {{ printf "%.0f" $value }} attempts in a row'
+          description: >-
+            The subscription the checker keeps open on {{ $labels.stream }}
+            ({{ $labels.addr }}, {{ $labels.dc }}) has been opened again and
+            again without getting a single frame: the target is down or the
+            stream opens and stays silent. Clients that subscribe now get no
+            data. See the "held stream got no frame" log line for the gRPC
+            status, and grpc_stream_check_total{stream="{{ $labels.stream }}"}
+            by result for the periodic check.
+
+      # ------------------------------------------------------------------
       # Nothing green for too long, even if individual checks flap.
       # A stream whose last check passed is fine however long ago that
       # was: it may simply be checked less often than every 5 minutes.
@@ -336,17 +359,24 @@ groups:
 
       # Ticket: the budget burns 3 times too fast over 1d (10% of a 30-day
       # budget) or faster than it refills over 3d (10%), confirmed by the
-      # 2h or 6h window.
+      # 2h or 6h window. The long window must also hold at least 1 / budget
+      # checks (100 at 99%): with fewer, one failed check alone is the whole
+      # budget, and a checker started during an outage, with no history,
+      # would fire within seconds on its first failed checks.
       - alert: GrpcStreamErrorBudgetBurnSlow
         expr: >-
           (
             stream:grpc_stream_check_failures:ratio_rate1d > 3 * scalar(grpc_stream:slo_error_budget:ratio)
             and stream:grpc_stream_check_failures:ratio_rate2h > 3 * scalar(grpc_stream:slo_error_budget:ratio)
+            and sum by (stream, method, addr, dc) (increase(grpc_stream_check_total[1d]))
+              >= 1 / scalar(grpc_stream:slo_error_budget:ratio)
           )
           or
           (
             stream:grpc_stream_check_failures:ratio_rate3d > scalar(grpc_stream:slo_error_budget:ratio)
             and stream:grpc_stream_check_failures:ratio_rate6h > scalar(grpc_stream:slo_error_budget:ratio)
+            and sum by (stream, method, addr, dc) (increase(grpc_stream_check_total[3d]))
+              >= 1 / scalar(grpc_stream:slo_error_budget:ratio)
           )
         labels:
           severity: warning

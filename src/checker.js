@@ -103,9 +103,10 @@ async function loadService(streamDef, ctx) {
  * each frame's payload against `streamDef.expect`, and passes once every
  * request frame has been sent too. It measures time-to-first-frame and the
  * largest inter-frame gap, then cancels the stream. With `maxFirstFrameMs`
- * or `maxGapMs` a slower first frame or a longer gap ends the check
- * (`slow_first_frame`, `frame_gap`); `expect.changes` fails a check in which
- * a listed field kept one value in every frame. A bidirectional stream
+ * or `maxGapMs` the check ends as soon as the first frame, or the next frame
+ * while frames are still missing, is later than the limit (`slow_first_frame`,
+ * `frame_gap`); `expect.changes` fails a check in which a listed field kept
+ * one value in every frame. A bidirectional stream
  * is left like a real client leaves it: the `teardown` frames, if any, then a
  * half-close and a wait for the server to end the call (the call deadline
  * bounds the wait).
@@ -210,6 +211,7 @@ function runStream(ServiceCtor, streamDef, ctx) {
     let settled = false;
     let closed = false; // the call already has its final status
     let sendTimer;
+    let limitTimer; // maxFirstFrameMs until the first frame, then maxGapMs after each frame
     let call;
 
     const finish = (out) => {
@@ -217,6 +219,7 @@ function runStream(ServiceCtor, streamDef, ctx) {
       settled = true;
       clearTimeout(timer);
       clearTimeout(sendTimer);
+      clearTimeout(limitTimer);
       const close = () => {
         try { if (call) call.cancel(); } catch { /* ignore */ }
         try { if (clientInstance) clientInstance.close(); } catch { /* ignore */ }
@@ -256,6 +259,7 @@ function runStream(ServiceCtor, streamDef, ctx) {
 
     const onFrame = (frame) => {
       if (settled) return;
+      clearTimeout(limitTimer);
       frames += 1;
       const now = process.hrtime.bigint();
       if (frames === 1) {
@@ -291,6 +295,13 @@ function runStream(ServiceCtor, streamDef, ctx) {
       }
 
       maybeFinish();
+      // Still waiting for frames: the next one must come within maxGapMs.
+      if (!settled && streamDef.maxGapMs && frames < minFrames) {
+        limitTimer = setTimeout(() => {
+          maxGapMs = Math.max(maxGapMs, Number(process.hrtime.bigint() - lastFrameNs) / 1e6);
+          fail('frame_gap', new Error(`no frame within ${streamDef.maxGapMs}ms after frame ${frames}, limit ${streamDef.maxGapMs}ms`), null);
+        }, streamDef.maxGapMs);
+      }
     };
 
     const onError = (err) => {
@@ -302,6 +313,10 @@ function runStream(ServiceCtor, streamDef, ctx) {
       if (frames === 0) fail('timeout', new Error(`no frame within ${opts.timeoutMs}ms`), null);
       else fail('insufficient_frames', new Error(`only ${frames}/${minFrames} frames within ${opts.timeoutMs}ms`), null);
     }, opts.timeoutMs);
+    // The limits end the check when they run out, not when a late frame arrives.
+    if (streamDef.maxFirstFrameMs) {
+      limitTimer = setTimeout(() => fail('slow_first_frame', new Error(`no frame within ${streamDef.maxFirstFrameMs}ms, limit ${streamDef.maxFirstFrameMs}ms`), null), streamDef.maxFirstFrameMs);
+    }
 
     try {
       if (grpcWeb && clientStream) {

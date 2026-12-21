@@ -36,6 +36,9 @@ const callOpts = (cfg, s) => ({
   includeDirs: cfg.protoIncludeDirs,
 });
 
+/** Log every warning of a loaded config (settings that load but cannot work as meant). */
+const logWarnings = (cfg) => cfg.warnings.forEach((warning) => logger.warn({ warning }, 'config warning'));
+
 /**
  * One check of one stream: record its metrics and log the outcome.
  * `live()` turns false when a config reload has stopped this stream's
@@ -75,7 +78,8 @@ async function checkOnce(cfg, s, live = () => true) {
 
 /**
  * Hold the subscription of a stream with `hold` open (src/hold.js): its
- * metrics, and a log line per reset, per first frame after an open, per
+ * metrics (`grpc_stream_hold_consecutive_failures` follows the `failures`
+ * of the retry events, back to 0 on the first frame), and a log line per reset, per first frame after an open, per
  * first failed open in a row (later ones at debug level) and per first
  * invalid frame after a valid one (or after the start).
  *
@@ -96,6 +100,7 @@ function holdStream(cfg, s) {
       }
       invalidRun = Boolean(ev.rule);
     } else if (ev.type === 'delivering') {
+      metrics.holdConsecutiveFailures.set(labels, 0);
       logger.info({ ...labels, resets }, 'held stream delivering');
     } else if (ev.type === 'reset') {
       resets += 1;
@@ -104,6 +109,7 @@ function holdStream(cfg, s) {
         ...labels, reason: ev.reason, code: ev.code, ageSeconds: Math.round(ev.ageSeconds * 10) / 10, frames: ev.frames, error: ev.error,
       }, 'held stream reset');
     } else if (ev.type === 'retry') {
+      metrics.holdConsecutiveFailures.set(labels, ev.failures);
       logger[ev.failures === 1 ? 'warn' : 'debug']({
         ...labels, code: ev.code, error: ev.error, failures: ev.failures, retryInMs: ev.delayMs,
       }, 'held stream got no frame, opening it again after a backoff');
@@ -222,6 +228,7 @@ function runStreams(cfg, only) {
       logger.error({ err: err.message }, 'config reload rejected, still running the previous config');
       return false;
     }
+    logWarnings(next);
     const old = current;
     old.stop();
     checker.clearCaches();
@@ -281,6 +288,7 @@ function main() {
     logger.error(err.message);
     process.exit(2); // config error: distinct exit code, fail fast
   }
+  logWarnings(cfg);
 
   logger.info(
     {

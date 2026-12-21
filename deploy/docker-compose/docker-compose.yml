@@ -65,7 +65,9 @@ services:
     <<: *demo-server
     command: ["node", "examples/demo-server.js", "--broken"]
 
-  # Stream opens, no frames ever: timeout.
+  # Stream opens, no frames ever: silent_quotes has "maxFirstFrameMs": 1000,
+  # so every check ends with slow_first_frame after 1 s; its held
+  # subscription never gets a frame and GrpcStreamHoldNotDelivering fires.
   demo-silent:
     <<: *demo-server
     command: ["node", "examples/demo-server.js", "--silent"]
@@ -83,6 +85,13 @@ services:
   demo-stalling:
     <<: *demo-server
     command: ["node", "examples/demo-server.js", "--stall=20", "--jitter=300"]
+
+  # A quiet but healthy stream: one frame every 2 s. quiet_quotes sets only
+  # "expectedGapMs": 2000 with "minFrames": 5 and passes; the limits and the
+  # 18 s budget are derived from it.
+  demo-quiet:
+    <<: *demo-server
+    command: ["node", "examples/demo-server.js", "--slow=2000"]
 
   # grpc-web over HTTP/1.1 on :8080 (Envoy grpc_web filter), native gRPC to
   # demo-healthy: the path a browser client takes (btc_quotes_web).
@@ -116,6 +125,7 @@ services:
       - demo-silent
       - demo-stale
       - demo-stalling
+      - demo-quiet
       - envoy
 
   prometheus:
