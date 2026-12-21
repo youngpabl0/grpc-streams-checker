@@ -20,6 +20,8 @@ const { startHold } = require('../src/hold');
 const ROOT = path.join(__dirname, '..');
 const EXAMPLE = path.join(ROOT, 'streams.example.json');
 const COMPOSE_DEMO = path.join(ROOT, 'deploy', 'docker-compose', 'streams.demo.json');
+const COMPOSE_AUTH_DEMO = path.join(ROOT, 'deploy', 'docker-compose', 'streams.auth.demo.json');
+const DEMO_AWS_ENV = { AWS_ACCESS_KEY_ID: 'AKIDDEMOEXAMPLE', AWS_SECRET_ACCESS_KEY: 'demo/secret/access/key/EXAMPLE' };
 
 // Relative paths in the configs (proto files, include dirs) resolve from the
 // working directory, which is the repo root in the quick start and in the image.
@@ -164,4 +166,42 @@ test('daemon serves /, /healthz and /metrics, 404 elsewhere, and exits on SIGTER
     child.kill('SIGTERM');
   }
   assert.equal(await exited, 0);
+});
+
+test('demo --require-token with streams.auth.demo.json: --once exits 0 with the signed token, the stream is refused without it', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const { startTokenServer } = require('../examples/demo-token-server');
+  assert.deepEqual(loadConfig(COMPOSE_AUTH_DEMO, DEMO_AWS_ENV).warnings, []);
+  assert.throws(() => loadConfig(COMPOSE_AUTH_DEMO, {}), /awsSigV4.accessKeyId must be a non-empty string/);
+
+  const port = await freePort();
+  const demo = await startDemoServer(port, '--require-token=accesstoken');
+  const tokens = await startTokenServer({ ttlSeconds: 60 });
+  // the compose config, pointed at the local servers
+  const cfg = JSON.parse(fs.readFileSync(COMPOSE_AUTH_DEMO, 'utf8'));
+  cfg.auth.tokenSource.url = `http://127.0.0.1:${tokens.address().port}/token-sigv4`;
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gsc-auth-demo-')), 'streams.json');
+  fs.writeFileSync(file, JSON.stringify(cfg));
+  const once = (env) => new Promise((resolve) => {
+    const child = spawn(process.execPath, ['src/index.js', '--once'], {
+      cwd: ROOT, env: { ...process.env, CONFIG: file, ADDR: `127.0.0.1:${port}`, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', (c) => { output += c; });
+    child.stderr.on('data', (c) => { output += c; });
+    child.on('exit', (code) => resolve({ code, output }));
+  });
+  try {
+    const ok = await once(DEMO_AWS_ENV);
+    assert.equal(ok.code, 0, ok.output);
+    const wrongKey = await once({ ...DEMO_AWS_ENV, AWS_SECRET_ACCESS_KEY: 'wrong' });
+    assert.equal(wrongKey.code, 1);
+    assert.match(wrongKey.output, /"error":"auth: no token yet: token endpoint 127\.0\.0\.1:\d+ answered HTTP 403"/);
+    const refused = await checkStream(cfg.streams[0], { addr: `127.0.0.1:${port}`, tls: false, timeoutMs: 3000, minFrames: 1 });
+    assert.equal(refused.code, 'UNAUTHENTICATED');
+  } finally {
+    demo.kill();
+    tokens.close();
+  }
 });

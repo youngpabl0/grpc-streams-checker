@@ -43,6 +43,90 @@ function numberProblem(value, integer, max) {
 
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 
+const URL_SOURCE_KEYS = ['url', 'method', 'headers', 'body', 'tokenPath', 'refreshSeconds', 'timeoutSeconds', 'awsSigV4'];
+const SIGV4_KEYS = ['region', 'service', 'accessKeyId', 'secretAccessKey', 'sessionToken'];
+
+/**
+ * Problems of the `auth` block. Values are expanded only to check them and
+ * never printed: they carry tokens and keys.
+ */
+function authProblems(auth, env) {
+  if (!isObject(auth)) return ['"auth" must be an object like { "token": "${API_TOKEN}" }'];
+  const problems = [];
+  const src = auth.tokenSource;
+  if (auth.token !== undefined && typeof auth.token !== 'string') problems.push('auth.token must be a string');
+  if (auth.token !== undefined && src !== undefined) problems.push('auth: set either "token" or "tokenSource", not both');
+  if (auth.header !== undefined && !(typeof auth.header === 'string' && /^[0-9a-z_.-]+$/i.test(auth.header) && !/-bin$/i.test(auth.header))) {
+    problems.push('auth.header must be a gRPC header name (letters, digits, "_", "-", "."; not ending in "-bin")');
+  }
+  if (auth.scheme !== undefined && !(typeof auth.scheme === 'string' && /^[\x21-\x7e]*$/.test(auth.scheme))) {
+    problems.push('auth.scheme must be a word such as "Bearer", or "" to send the bare token');
+  }
+  if (src === undefined) return problems;
+  if (!isObject(src) || (src.file === undefined) === (src.url === undefined)) {
+    return [...problems, 'auth.tokenSource must be an object with exactly one of "file" or "url"'];
+  }
+  if (src.file !== undefined) {
+    if (typeof src.file !== 'string' || !src.file) problems.push('auth.tokenSource.file must be a file path');
+    const extra = Object.keys(src).filter((k) => k !== 'file');
+    if (extra.length) problems.push(`auth.tokenSource: ${extra.map((k) => `"${k}"`).join(', ')} cannot be used with "file"`);
+    return problems;
+  }
+  const unknown = Object.keys(src).filter((k) => !URL_SOURCE_KEYS.includes(k));
+  if (unknown.length) problems.push(`auth.tokenSource: unknown setting ${unknown.map((k) => `"${k}"`).join(', ')}`);
+  let url = null;
+  if (typeof src.url === 'string') {
+    try { url = new URL(expandEnv(src.url, env)); } catch { url = null; }
+  }
+  if (!url || !['http:', 'https:'].includes(url.protocol)) {
+    problems.push('auth.tokenSource.url must be an http or https URL (after ${ENV_VAR} expansion)');
+  }
+  if (src.method !== undefined && !(typeof src.method === 'string' && /^[A-Z]+$/.test(src.method))) {
+    problems.push('auth.tokenSource.method must be an HTTP method in capitals, such as "POST"');
+  }
+  if (src.body !== undefined) {
+    if (typeof src.body !== 'string' && !isObject(src.body)) problems.push('auth.tokenSource.body must be a string or a JSON object');
+    if (src.method === 'GET' || src.method === 'HEAD') problems.push(`auth.tokenSource.body cannot be sent with "method": "${src.method}"`);
+  }
+  if (src.headers !== undefined) {
+    if (!isObject(src.headers) || !Object.values(src.headers).every((v) => typeof v === 'string')) {
+      problems.push('auth.tokenSource.headers must be an object of header names to string values');
+    } else {
+      try {
+        new Headers(Object.entries(src.headers).map(([k, v]) => [k, expandEnv(v, env)]));
+      } catch {
+        problems.push('auth.tokenSource.headers has an invalid header name or value');
+      }
+    }
+  }
+  if (src.tokenPath !== undefined && (typeof src.tokenPath !== 'string' || !src.tokenPath)) {
+    problems.push('auth.tokenSource.tokenPath must be a non-empty string like "data.accessToken"');
+  }
+  for (const key of ['refreshSeconds', 'timeoutSeconds']) {
+    const problem = src[key] === undefined ? null : numberProblem(src[key], false, MAX_TIMER_MS / 1000);
+    if (problem) problems.push(`auth.tokenSource.${key} ${problem}, got ${JSON.stringify(src[key])}`);
+  }
+  if (src.awsSigV4 !== undefined) {
+    const a = src.awsSigV4;
+    if (!isObject(a)) {
+      problems.push('auth.tokenSource.awsSigV4 must be an object with "region", "service", "accessKeyId" and "secretAccessKey"');
+    } else {
+      const extra = Object.keys(a).filter((k) => !SIGV4_KEYS.includes(k));
+      if (extra.length) problems.push(`auth.tokenSource.awsSigV4: unknown setting ${extra.map((k) => `"${k}"`).join(', ')}`);
+      for (const key of SIGV4_KEYS.slice(0, 4)) {
+        if (typeof a[key] !== 'string' || !expandEnv(a[key], env)) {
+          problems.push(`auth.tokenSource.awsSigV4.${key} must be a non-empty string (after \${ENV_VAR} expansion)`);
+        }
+      }
+      // A session token is optional: one that expands to nothing is not sent.
+      if (a.sessionToken !== undefined && typeof a.sessionToken !== 'string') {
+        problems.push('auth.tokenSource.awsSigV4.sessionToken must be a string');
+      }
+    }
+  }
+  return problems;
+}
+
 /**
  * Load and validate the checker config. Fails fast with a precise message:
  * a typo in the config should kill startup, not surface as a cryptic
@@ -301,6 +385,8 @@ function loadConfig(configPath, env = process.env) {
       }
     }
   }
+
+  if (cfg.auth !== undefined) problems.push(...authProblems(cfg.auth, env));
 
   for (const dir of cfg.protoIncludeDirs) {
     if (!fs.existsSync(path.resolve(dir))) {

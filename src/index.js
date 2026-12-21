@@ -14,6 +14,7 @@ const { loadConfig } = require('./config');
 const checker = require('./checker');
 const hold = require('./hold');
 const webhook = require('./webhook');
+const auth = require('./auth');
 
 const CONFIG_PATH = process.env.CONFIG || 'streams.json';
 
@@ -280,6 +281,8 @@ function runStreams(cfg, only) {
       return false;
     }
     logWarnings(next);
+    // A new or changed token source makes its first fetch before the new schedule starts.
+    await auth.useTokenSource(next.auth);
     const old = current;
     old.stop();
     checker.clearCaches();
@@ -362,7 +365,8 @@ function main() {
 
   if (process.argv.includes('--once')) {
     const streams = cfg.streams.filter((s) => !only || only.has(s.name));
-    Promise.all(streams.map((s) => checkOnce(cfg, s)))
+    auth.useTokenSource(cfg.auth)
+      .then(() => Promise.all(streams.map((s) => checkOnce(cfg, s))))
       .then((results) => {
         const failed = results.filter((r) => r.result !== 'ok').length;
         process.exit(failed === 0 ? 0 : 1); // non-zero exit → usable as a CI / cron gate
@@ -399,10 +403,13 @@ function main() {
   });
   httpServer.listen(cfg.port, () => logger.info({ port: cfg.port }, 'metrics server listening on /metrics'));
 
-  const runner = runStreams(cfg, only);
+  // The first token (auth.tokenSource) is fetched before the first check; a
+  // failed fetch is logged and retried, and the checks start anyway.
+  let runner;
+  const started = auth.useTokenSource(cfg.auth).then(() => { runner = runStreams(cfg, only); });
   const reload = (reason) => {
     logger.info({ reason, config: CONFIG_PATH }, 'reloading config');
-    runner.reload(CONFIG_PATH);
+    started.then(() => runner.reload(CONFIG_PATH));
   };
   process.on('SIGHUP', () => reload('SIGHUP'));
   const unwatch = watchConfig(CONFIG_PATH, () => reload('file changed'));
@@ -412,7 +419,7 @@ function main() {
   const shutdown = (signal) => {
     logger.info({ signal }, 'shutting down');
     unwatch();
-    runner.stop();
+    if (runner) runner.stop();
     httpServer.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 3000).unref(); // belt & braces
   };

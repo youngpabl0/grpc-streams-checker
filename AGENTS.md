@@ -4,11 +4,11 @@ Instructions for AI coding agents and human contributors. [CONTRIBUTING.md](CONT
 
 ## Layout
 
-- `src/`: the checker. `index.js` is the CLI entry; `checker.js`, `hold.js` (the long-lived subscription of streams with `hold`), `config.js`, `validate.js`, `freshness.js`, `reflection.js`, `grpcweb.js`, `auth.js`, `metrics.js`, `logger.js`; `src/proto/` holds the bundled gRPC reflection protos.
+- `src/`: the checker. `index.js` is the CLI entry; `checker.js`, `hold.js` (the long-lived subscription of streams with `hold`), `config.js`, `validate.js`, `freshness.js`, `reflection.js`, `grpcweb.js`, `auth.js` (auth metadata and token sources), `sigv4.js` (AWS Signature Version 4), `metrics.js`, `logger.js`; `src/proto/` holds the bundled gRPC reflection protos.
 - `test/`: `node:test` suites (`*.integration.test.js` start a real in-process gRPC server), proto fixtures in `test/fixtures/`, promtool unit tests of the alert rules in `grpc-streams-checker.rules.test.yml`.
-- `examples/`: `demo-server.js` and `price.proto`; `streams.example.json` in the root is the quick start config.
+- `examples/`: `demo-server.js`, `demo-token-server.js` (short-lived tokens for the demo) and `price.proto`; `streams.example.json` in the root is the quick start config.
 - `deploy/helm/grpc-streams-checker/`: the Helm chart; `files/grpc-streams-checker.rules.yml` holds the alert rules.
-- `deploy/docker-compose/`: demo stack (demo servers, checker, Prometheus, Grafana); `docker-compose.alloy.yml` is the Grafana Alloy variant. `deploy/alloy/config.alloy`: Grafana Alloy example, mounted by that variant. `deploy/grafana/`: standalone dashboard JSON. `docs/`: README screenshot.
+- `deploy/docker-compose/`: demo stack (demo servers, checker, Prometheus, Grafana; `streams.auth.demo.json` is the config of its second checker, with a token source); `docker-compose.alloy.yml` is the Grafana Alloy variant. `deploy/alloy/config.alloy`: Grafana Alloy example, mounted by that variant. `deploy/grafana/`: standalone dashboard JSON. `docs/`: README screenshot.
 
 ## Commands
 

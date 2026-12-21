@@ -11,6 +11,7 @@
 #   Grafana     http://localhost:3000   (anonymous viewer; admin / admin to edit)
 #   Prometheus  http://localhost:9090   (Alerts tab shows the bundled rules)
 #   Checker     http://localhost:4777/metrics
+#   Checker of the token-protected server   http://localhost:4778/metrics
 #   Envoy       http://localhost:8080   (grpc-web in front of demo-healthy)
 #
 #   docker compose down -v   # stop and remove everything
@@ -119,6 +120,30 @@ services:
       default:
         aliases: [demo-pool]
 
+  # Accepts only calls whose header "accesstoken" carries a valid JWT of
+  # demo-tokens (else UNAUTHENTICATED) and ends a stream with UNAUTHENTICATED
+  # when the token it was opened with expires.
+  demo-auth:
+    <<: *demo-server
+    command: ["node", "examples/demo-server.js", "--require-token=accesstoken", "--jitter=300"]
+
+  # Token endpoint: JWTs valid 60 s, handed out only for requests signed with
+  # AWS SigV4 by the demo key (POST /token-sigv4); POST /token needs no
+  # signature. Stop it (docker compose stop demo-tokens) to watch the checker
+  # keep its last token until it expires, then fail, then recover on start.
+  demo-tokens:
+    <<: *demo-server
+    command: ["node", "examples/demo-token-server.js", "--port=8081", "--ttl=60"]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('net').connect(8081,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
   # grpc-web over HTTP/1.1 on :8080 (Envoy grpc_web filter), native gRPC to
   # demo-healthy: the path a browser client takes (btc_quotes_web).
   envoy:
@@ -157,6 +182,29 @@ services:
       - demo-pool-silent
       - envoy
 
+  # A second checker for auth_quotes on demo-auth: "auth" applies to every
+  # stream of a config, so the streams that need the token get their own.
+  # It fetches short-lived tokens from demo-tokens (auth.tokenSource, signed
+  # with the demo key from the environment) and sends them in "accesstoken".
+  # The Alloy variant scrapes the main checker only.
+  checker-auth:
+    build:
+      context: ../..
+    image: grpc-streams-checker:demo
+    restart: unless-stopped
+    environment:
+      LOG_LEVEL: info
+      AWS_ACCESS_KEY_ID: AKIDDEMOEXAMPLE
+      AWS_SECRET_ACCESS_KEY: demo/secret/access/key/EXAMPLE
+    volumes:
+      - ./streams.auth.demo.json:/app/streams.json:ro
+      - ../../examples:/app/examples:ro
+    ports:
+      - "4778:4777"
+    depends_on:
+      - demo-auth
+      - demo-tokens
+
   prometheus:
     image: prom/prometheus:v3.16.0
     restart: unless-stopped
@@ -172,6 +220,7 @@ services:
       - "9090:9090"
     depends_on:
       - checker
+      - checker-auth
 
   grafana:
     image: grafana/grafana:13.3.2

@@ -456,3 +456,75 @@ test('perEndpoint: a boolean on a host:port target; grpc-web, probesPerRun above
   }
   assert.throws(() => load({ perEndpoint: true }, { addr: 'ipv4:10.0.0.1:1' }), /"perEndpoint" needs "addr" as host:port.*"ipv4:10\.0\.0\.1:1"/);
 });
+
+test('auth.tokenSource: valid file and url shapes load, values stay unexpanded', () => {
+  const env = { KEY_ID: 'AKID', SECRET: 'shh' };
+  const file = loadConfig(tmpConfig({ addr: 'x:1', streams: [validStream], auth: { tokenSource: { file: '/var/run/token' }, header: 'accesstoken', scheme: '' } }), env);
+  assert.equal(file.auth.tokenSource.file, '/var/run/token');
+  const url = loadConfig(tmpConfig({
+    addr: 'x:1',
+    streams: [validStream],
+    auth: {
+      tokenSource: {
+        url: 'https://abc.lambda-url.us-east-1.on.aws/',
+        method: 'POST',
+        headers: { 'x-client': 'checker' },
+        body: { audience: 'x' },
+        tokenPath: 'data.accessToken',
+        refreshSeconds: 3540,
+        timeoutSeconds: 15,
+        awsSigV4: {
+          region: 'us-east-1', service: 'lambda', accessKeyId: '${KEY_ID}', secretAccessKey: '${SECRET}', sessionToken: '${UNSET_SESSION}',
+        },
+      },
+    },
+  }), env);
+  assert.equal(url.auth.tokenSource.awsSigV4.secretAccessKey, '${SECRET}');
+});
+
+test('auth.tokenSource: every bad setting is named, no secret value is printed', () => {
+  const load = (auth, env = {}) => () => loadConfig(tmpConfig({ addr: 'x:1', streams: [validStream], auth }), env);
+  const cases = [
+    [{ token: 'a', tokenSource: { file: '/t' } }, /set either "token" or "tokenSource", not both/],
+    [{ tokenSource: {} }, /exactly one of "file" or "url"/],
+    [{ tokenSource: { file: '/t', url: 'https://x/' } }, /exactly one of "file" or "url"/],
+    [{ tokenSource: 'file' }, /exactly one of "file" or "url"/],
+    [{ tokenSource: { file: '' } }, /tokenSource.file must be a file path/],
+    [{ tokenSource: { file: '/t', tokenPath: 'a' } }, /"tokenPath" cannot be used with "file"/],
+    [{ tokenSource: { url: 'ftp://x/' } }, /tokenSource.url must be an http or https URL/],
+    [{ tokenSource: { url: '${UNSET_URL}' } }, /tokenSource.url must be an http or https URL/],
+    [{ tokenSource: { url: 'https://x/', tokenpath: 'a' } }, /unknown setting "tokenpath"/],
+    [{ tokenSource: { url: 'https://x/', tokenPath: '' } }, /tokenPath must be a non-empty string/],
+    [{ tokenSource: { url: 'https://x/', tokenPath: 5 } }, /tokenPath must be a non-empty string/],
+    [{ tokenSource: { url: 'https://x/', refreshSeconds: 0 } }, /tokenSource.refreshSeconds must be a positive number/],
+    [{ tokenSource: { url: 'https://x/', timeoutSeconds: -1 } }, /tokenSource.timeoutSeconds must be a positive number/],
+    [{ tokenSource: { url: 'https://x/', method: 'post' } }, /method must be an HTTP method in capitals/],
+    [{ tokenSource: { url: 'https://x/', method: 'GET', body: 'a' } }, /body cannot be sent with "method": "GET"/],
+    [{ tokenSource: { url: 'https://x/', body: 5 } }, /body must be a string or a JSON object/],
+    [{ tokenSource: { url: 'https://x/', headers: { a: 1 } } }, /headers must be an object of header names to string values/],
+    [{ tokenSource: { url: 'https://x/', headers: { 'bad name': 'v' } } }, /headers has an invalid header name or value/],
+    [{ tokenSource: { url: 'https://x/', awsSigV4: { region: 'r', service: 's', accessKeyId: 'a' } } }, /awsSigV4.secretAccessKey must be a non-empty string/],
+    [{ tokenSource: { url: 'https://x/', awsSigV4: { region: 'r', service: 's', accessKeyId: '${UNSET_ID}', secretAccessKey: 'k' } } }, /awsSigV4.accessKeyId must be a non-empty string \(after \$\{ENV_VAR\} expansion\)/],
+    [{ tokenSource: { url: 'https://x/', awsSigV4: { service: 's', accessKeyId: 'a', secretAccessKey: 'k' } } }, /awsSigV4.region must be a non-empty string/],
+    [{ tokenSource: { url: 'https://x/', awsSigV4: { region: 'r', accessKeyId: 'a', secretAccessKey: 'k' } } }, /awsSigV4.service must be a non-empty string/],
+    [{ tokenSource: { url: 'https://x/', awsSigV4: { region: 'r', service: 's', accessKeyId: 'a', secretAccessKey: 'k', key: 1 } } }, /awsSigV4: unknown setting "key"/],
+    [{ tokenSource: { url: 'https://x/', awsSigV4: 'yes' } }, /awsSigV4 must be an object/],
+    [{ token: 5 }, /auth.token must be a string/],
+    [{ token: 'a', header: 'x-token-bin' }, /auth.header must be a gRPC header name/],
+    [{ token: 'a', header: 'bad header' }, /auth.header must be a gRPC header name/],
+    [{ token: 'a', scheme: 'Bad Scheme' }, /auth.scheme must be a word/],
+    ['token', /"auth" must be an object/],
+  ];
+  for (const [auth, error] of cases) assert.throws(load(auth), error, JSON.stringify(auth));
+  assert.throws(load({ tokenSource: { url: 'https://x/?k=${SECRET_Q}', headers: { 'bad name': '${SECRET_Q}' } } }, { SECRET_Q: 'very-secret-value' }), (err) => {
+    assert.doesNotMatch(err.message, /very-secret-value/);
+    return true;
+  });
+});
+
+test('a bad auth.tokenSource exits the CLI with code 2', () => {
+  const p = tmpConfig({ addr: 'x:1', streams: [validStream], auth: { tokenSource: { url: 'https://x/', refreshSeconds: 'soon' } } });
+  const res = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'index.js'), '--once'], { env: { ...process.env, CONFIG: p }, encoding: 'utf8' });
+  assert.equal(res.status, 2);
+  assert.match(res.stdout + res.stderr, /auth.tokenSource.refreshSeconds must be a positive number/);
+});

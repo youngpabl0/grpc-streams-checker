@@ -5,6 +5,71 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-12-21
+
+### Added
+- `auth.tokenSource`: the checker gets short-lived tokens itself and gets
+  a new one before the old one expires, instead of `auth.token`, which is
+  read from the environment once. Two kinds:
+  - `{ "file": "/path" }`: the trimmed content of a file, read again when
+    its modification time or size changes, so a sidecar or a mounted
+    Secret can rotate it and the next check sends the new token.
+  - `{ "url": "https://..." }`: an HTTP(S) request (`method`, `headers`,
+    `body`, `timeoutSeconds`) whose JSON answer holds the token at
+    `tokenPath` (a dot path such as `data.accessToken`), or whose whole
+    answer is the token without `tokenPath`. It is fetched again every
+    `refreshSeconds`, or at 80% of the remaining life of a JWT with `exp`.
+    Optional `awsSigV4` signs the request with AWS Signature Version 4
+    (header-based, payload hash included) for Lambda function URLs and
+    API Gateway with IAM auth.
+  `${VARS}` expand in the URL, headers, body strings and keys, so secrets
+  stay in the environment.
+- `auth.header` (default `authorization`) and `auth.scheme` (default
+  `Bearer`; `""` sends the bare token), for servers that expect, for
+  example, `accesstoken: <token>`. They work with `auth.token` too.
+- The token goes to the periodic checks, held subscriptions, server
+  reflection and grpc-web calls. A held subscription keeps the token it was
+  opened with and takes the current one when it is opened again.
+- When the source fails: the first token is fetched before the first
+  check; a failed first fetch is logged and retried while the checks run
+  and fail with `auth: no token yet: <reason>`. A failed refresh keeps the
+  last good token and is retried after 5 s, doubling up to 60 s. Once a
+  JWT has expired with no new one, checks fail with result `error` and
+  `auth: the token expired <N>s ago and no new one could be fetched:
+  <reason>`. The first successful retry brings the checks back without a
+  restart. A config reload restarts the source when its settings changed.
+- Metrics `grpc_streams_checker_auth_token_refresh_total{result="ok|error"}`
+  (both start at 0) and
+  `grpc_streams_checker_auth_token_last_refresh_timestamp_seconds`,
+  exported only with a token source.
+- Alert `GrpcStreamsCheckerAuthTokenRefreshFailing` (warning): every fetch
+  of the token in the last 10 minutes failed, for 5 minutes.
+- Config errors (exit code 2): `token` and `tokenSource` together, a
+  `tokenSource` without exactly one of `file` and `url`, an unknown
+  setting, a URL that is not http or https, an empty `tokenPath`, a
+  `refreshSeconds` or `timeoutSeconds` that is not a positive number, an
+  `awsSigV4` without `region`, `service` or a key (also when the key's
+  environment variable is unset), a `header` that is not a gRPC header
+  name. The messages never print a value.
+- No token, key, request body or answer of the token endpoint appears in a
+  log line, an error, a metric or the landing page; errors name the
+  endpoint's host and the HTTP status or network error. A redirect from the
+  token endpoint is an error.
+- Demo stack: a second checker, `checker-auth` (metrics on port 4778),
+  checks `auth_quotes` on a server that accepts only a valid token in the
+  header `accesstoken`, with 60-second JWTs from a token endpoint that
+  checks the AWS SigV4 signature of every request
+  (`examples/demo-token-server.js`, `demo-server.js --require-token`).
+- README section "Short-lived tokens".
+
+### Changed
+- Helm chart 0.12.0 with appVersion 2.10.0.
+
+### Upgrading
+- Nothing changes for configs without `auth.tokenSource`, `auth.header`
+  and `auth.scheme`: `auth.token` is still sent as `authorization: Bearer
+  <token>`. No metric was renamed or removed and no port changed.
+
 ## [2.9.0] - 2026-12-21
 
 ### Added

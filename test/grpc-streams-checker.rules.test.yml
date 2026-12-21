@@ -995,3 +995,56 @@ tests:
                 Stream retired (dev) reported 10 minutes ago and has no series
                 now; verify that a config rename or removal did not silently
                 drop it from monitoring.
+
+  # Auth token source: checker "down" fails every fetch from 12m on, after
+  # its last success long before; checker "blip" fails two fetches and the
+  # next one succeeds. Only "down" fires, after the 5m "for:" window.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_streams_checker_auth_token_refresh_total{job="checker", instance="down:4777", result="ok"}'
+        values: '1x40'
+      - series: 'grpc_streams_checker_auth_token_refresh_total{job="checker", instance="down:4777", result="error"}'
+        values: '0x10 0+2x30'
+      - series: 'grpc_streams_checker_auth_token_refresh_total{job="checker", instance="blip:4777", result="ok"}'
+        values: '0x8 1x30'
+      - series: 'grpc_streams_checker_auth_token_refresh_total{job="checker", instance="blip:4777", result="error"}'
+        values: '0x5 1 2 2x30'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: GrpcStreamsCheckerAuthTokenRefreshFailing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: GrpcStreamsCheckerAuthTokenRefreshFailing
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: GrpcStreamsCheckerAuthTokenRefreshFailing
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamsCheckerAuthTokenRefreshFailing
+              severity: warning
+              job: checker
+              instance: down:4777
+            exp_annotations:
+              summary: 'grpc-streams-checker at down:4777 cannot refresh its auth token'
+              description: >-
+                Every fetch of the auth token from auth.tokenSource in the last 10
+                minutes failed. The checks send the last good token until it
+                expires, then fail with "auth: the token expired". The checker log
+                line "auth token refresh failed" names the reason (an HTTP status,
+                a network error, a missing token in the answer).
+      - eval_time: 30m
+        alertname: GrpcStreamsCheckerAuthTokenRefreshFailing
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamsCheckerAuthTokenRefreshFailing
+              severity: warning
+              job: checker
+              instance: down:4777
+            exp_annotations:
+              summary: 'grpc-streams-checker at down:4777 cannot refresh its auth token'
+              description: >-
+                Every fetch of the auth token from auth.tokenSource in the last 10
+                minutes failed. The checks send the last good token until it
+                expires, then fail with "auth: the token expired". The checker log
+                line "auth token refresh failed" names the reason (an HTTP status,
+                a network error, a missing token in the answer).

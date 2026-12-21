@@ -15,4 +15,4 @@ rule_files:
 scrape_configs:
   - job_name: grpc-streams-checker
     static_configs:
-      - targets: ["checker:4777"]
+      - targets: ["checker:4777", "checker-auth:4777"]

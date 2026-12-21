@@ -282,6 +282,36 @@ const lastRun = new client.Gauge({
   registers: [register],
 });
 
+// ---- auth token source (auth.tokenSource) ------------------------------------
+
+// Registered only while a token source is configured (startAuthSeries).
+const authTokenRefreshTotal = new client.Counter({
+  name: 'grpc_streams_checker_auth_token_refresh_total',
+  help: 'Fetches of the auth token from auth.tokenSource (for a file: reads of a changed file), by result (ok|error).',
+  labelNames: ['result'],
+  registers: [],
+});
+
+const authTokenLastRefresh = new client.Gauge({
+  name: 'grpc_streams_checker_auth_token_last_refresh_timestamp_seconds',
+  help: 'Unix timestamp of the last successful fetch of the auth token from auth.tokenSource; 0 before the first one.',
+  registers: [],
+});
+
+/** Export the token source series, the refresh counters starting at 0. */
+function startAuthSeries() {
+  for (const m of [authTokenRefreshTotal, authTokenLastRefresh]) register.registerMetric(m);
+  for (const result of ['ok', 'error']) authTokenRefreshTotal.inc({ result }, 0);
+}
+
+/** Stop exporting the token source series (the config no longer has one). */
+function removeAuthSeries() {
+  for (const m of [authTokenRefreshTotal, authTokenLastRefresh]) {
+    register.removeSingleMetric(m.name);
+    m.reset();
+  }
+}
+
 /**
  * Record the outcome of one check of one stream.
  *
@@ -383,4 +413,8 @@ module.exports = {
   holdFramesTotal,
   holdInvalidFramesTotal,
   holdConsecutiveFailures,
+  authTokenRefreshTotal,
+  authTokenLastRefresh,
+  startAuthSeries,
+  removeAuthSeries,
 };

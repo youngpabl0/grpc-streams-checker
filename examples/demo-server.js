@@ -27,6 +27,10 @@
  *                 spending N seconds in each phase (failures and recoveries)
  *   --reflection  also serve the gRPC server reflection API (v1 and v1alpha),
  *                 so a stream config can use "reflection": true instead of a .proto
+ *   --require-token=accesstoken   accept only calls whose header "accesstoken"
+ *                 carries a valid JWT of demo-token-server.js (else
+ *                 UNAUTHENTICATED); a stream ends with UNAUTHENTICATED when
+ *                 the token it was opened with expires
  */
 'use strict';
 
@@ -53,6 +57,7 @@ const port = Number(flag('port') || 50051);
 const cycleSeconds = Number(flag('cycle') || 0);
 const reflection = process.argv.includes('--reflection');
 const stallMs = Number(flag('stall') || 0) * 1000;
+const tokenHeader = flag('require-token');
 
 const CYCLE = ['normal', 'slow', 'broken', 'silent', 'error'];
 const startedAt = Date.now();
@@ -135,9 +140,34 @@ function recordTicks(call, callback) {
   call.on('end', () => callback(null, { count, ts: Date.now() }));
 }
 
+// --require-token: refuse a call without a valid token; end it when the token expires.
+function withToken(handler) {
+  if (!tokenHeader) return handler;
+  const { verifyToken } = require('./demo-token-server');
+  return (call, callback) => {
+    let timer;
+    let answered = false;
+    const cb = callback && ((...args) => {
+      if (answered) return;
+      answered = true;
+      clearTimeout(timer);
+      callback(...args);
+    });
+    const refuse = (details) => {
+      const err = { code: grpc.status.UNAUTHENTICATED, details: `demo server: ${details}` };
+      if (cb) cb(err); else call.emit('error', err);
+    };
+    const expiresAt = verifyToken(call.metadata.get(tokenHeader)[0]);
+    if (expiresAt instanceof Error) return refuse(expiresAt.message);
+    timer = setTimeout(() => refuse('token expired'), expiresAt - Date.now());
+    for (const ev of ['cancelled', 'error', 'finish']) call.on(ev, () => clearTimeout(timer));
+    return handler(call, cb);
+  };
+}
+
 const server = new grpc.Server();
 server.addService(proto.example.v1.PriceService.service, {
-  PriceStream: priceStream, WatchPrices: watchPrices, RecordTicks: recordTicks,
+  PriceStream: withToken(priceStream), WatchPrices: withToken(watchPrices), RecordTicks: withToken(recordTicks),
 });
 if (reflection) {
   // required lazily: @grpc/reflection is a dev dependency, only this flag needs it
@@ -148,5 +178,6 @@ server.bindAsync(`0.0.0.0:${port}`, grpc.ServerCredentials.createInsecure(), (er
   if (err) { console.error(err); process.exit(1); }
   const mode = cycleSeconds > 0 ? `cycle (${CYCLE.join(' > ')}, ${cycleSeconds}s each)` : currentMode();
   const stall = stallMs ? `, every stream stalls after ${stallMs / 1000}s` : '';
-  console.log(`demo PriceService on :${port}, mode: ${mode}${stall}${reflection ? ', reflection on' : ''}`);
+  const token = tokenHeader ? `, token required in "${tokenHeader}"` : '';
+  console.log(`demo PriceService on :${port}, mode: ${mode}${stall}${reflection ? ', reflection on' : ''}${token}`);
 });

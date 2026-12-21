@@ -1,0 +1,38 @@
+{
+  "addr": "demo-auth:50051",
+  "dc": "demo",
+  "tls": false,
+  "intervalSeconds": 10,
+  "firstFrameTimeoutMs": 5000,
+  "minFrames": 3,
+
+  "auth": {
+    "tokenSource": {
+      "url": "http://demo-tokens:8081/token-sigv4",
+      "method": "POST",
+      "body": { "audience": "demo-auth" },
+      "tokenPath": "data.accessToken",
+      "awsSigV4": {
+        "region": "us-east-1",
+        "service": "lambda",
+        "accessKeyId": "${AWS_ACCESS_KEY_ID}",
+        "secretAccessKey": "${AWS_SECRET_ACCESS_KEY}"
+      }
+    },
+    "header": "accesstoken",
+    "scheme": ""
+  },
+
+  "streams": [
+    {
+      "name": "auth_quotes",
+      "proto": "examples/price.proto",
+      "package": "example.v1",
+      "service": "PriceService",
+      "method": "PriceStream",
+      "request": { "symbol": "ATOMUSD" },
+      "expect": { "fields": ["symbol", "price", "ts"] },
+      "hold": { "maxSilenceSeconds": 5 }
+    }
+  ]
+}

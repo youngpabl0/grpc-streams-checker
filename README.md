@@ -113,6 +113,7 @@ docker compose up --build
 | Grafana dashboard | <http://localhost:3000> (opens on the dashboard; anonymous viewer, `admin` / `admin` to edit) |
 | Prometheus, alert rules | <http://localhost:9090/alerts> |
 | Checker metrics | <http://localhost:4777/metrics> |
+| Metrics of the checker with short-lived tokens | <http://localhost:4778/metrics> |
 
 The stack checks twelve streams: four healthy (`btc_quotes` and `eth_quotes`, the bidirectional
 `btc_watch`, and `btc_quotes_web` over grpc-web through Envoy), one quiet but healthy
@@ -133,7 +134,9 @@ sends frames for 20 seconds and then keeps every stream open and silent, so each
 the held stream is reset by `silence` about every 26 seconds and `GrpcStreamHoldResetting` fires
 within a few minutes; and `broken_quotes`, whose held frames all fail its `expect` rule, so
 `grpc_stream_hold_invalid_frames_total` grows and `GrpcStreamHoldInvalidFrames` fires after 5
-minutes. Stop it with `docker compose down -v`.
+minutes. A second checker, `checker-auth`, checks `auth_quotes` on a server that accepts only a
+valid token, with [short-lived tokens](#short-lived-tokens) it fetches itself from a token
+endpoint (60-second JWTs, requests signed with AWS SigV4). Stop it with `docker compose down -v`.
 
 To have [Grafana Alloy](#grafana-alloy) scrape the checker instead of Prometheus, start the stack with
 `docker compose -f docker-compose.yml -f docker-compose.alloy.yml up --build`.
@@ -157,6 +160,9 @@ the variable at the top).
 
   "auth": {                         // optional; ${VARS} expand from the environment
     "token": "${GRPC_TOKEN}",       // → authorization: Bearer <token>
+    // "tokenSource": { "url": "https://..." }, // instead of "token": fetch and refresh it, see "Short-lived tokens"
+    // "header": "accesstoken",     // header for the token (default "authorization")
+    // "scheme": "",                // word before the token (default "Bearer"; "" sends the bare token)
     "metadata": { "x-tenant": "${TENANT_ID}" }
   },
 
@@ -745,8 +751,121 @@ Logs are JSON lines; every check writes one record (see
 [Check log and state webhook](#check-log-and-state-webhook)). For readable logs locally, pipe them through
 [`pino-pretty`](https://github.com/pinojs/pino-pretty): `node src/index.js | npx pino-pretty`.
 
-For auth beyond a bearer token (minted JWTs, AWS SigV4, mTLS) extend the single seam in
-[`src/auth.js`](src/auth.js).
+### Short-lived tokens
+
+`auth.token` is read from the environment once, at startup and on a config reload: a token that
+lives an hour stops working an hour later. With `auth.tokenSource` instead of `auth.token` the
+checker gets the token itself and gets a new one before the old one expires. `auth` applies to
+every stream of the config; streams that need another token go into a config, and a checker, of
+their own.
+
+The token goes into the header `auth.header` (default `authorization`) as `<auth.scheme> <token>`
+(default scheme `Bearer`). `"scheme": ""` sends the bare token, so
+`"header": "accesstoken", "scheme": ""` sends `accesstoken: <token>`. Both settings work with
+`auth.token` too. The token goes everywhere the auth metadata goes: the periodic checks, held
+subscriptions ([`hold`](#long-lived-subscription-hold)), [server reflection](#server-reflection-no-proto-files)
+and [grpc-web](#grpc-web-checks) calls. A held subscription keeps the token it was opened with; when
+the server ends it, the stream is opened again with the current token.
+
+A file that a sidecar or a mounted Kubernetes Secret keeps up to date:
+
+```json
+"auth": { "tokenSource": { "file": "/var/run/secrets/api/token" } }
+```
+
+The token is the trimmed content of the file. The checker looks at the file's modification time
+and size before every call and reads it again when either changed, so the next check after a
+rotation sends the new token.
+
+An HTTP(S) endpoint that hands out tokens:
+
+```json
+"auth": {
+  "tokenSource": {
+    "url": "https://auth.example.com/v1/token",
+    "method": "POST",
+    "headers": { "x-client-id": "${TOKEN_CLIENT_ID}" },
+    "body": { "clientSecret": "${TOKEN_CLIENT_SECRET}" },
+    "tokenPath": "data.accessToken"
+  },
+  "header": "accesstoken",
+  "scheme": ""
+}
+```
+
+The same endpoint behind AWS IAM auth, a Lambda function URL or API Gateway with IAM
+authorization; the checker signs the request with AWS Signature Version 4 (header-based, payload
+hash included):
+
+```json
+"auth": {
+  "tokenSource": {
+    "url": "https://abcdefgh.lambda-url.us-east-1.on.aws/token",
+    "method": "POST",
+    "body": { "audience": "price-api" },
+    "tokenPath": "data.accessToken",
+    "awsSigV4": {
+      "region": "us-east-1",
+      "service": "lambda",
+      "accessKeyId": "${AWS_ACCESS_KEY_ID}",
+      "secretAccessKey": "${AWS_SECRET_ACCESS_KEY}",
+      "sessionToken": "${AWS_SESSION_TOKEN}"
+    }
+  }
+}
+```
+
+| Setting | Meaning |
+|---|---|
+| `url` | `http` or `https` URL of the token endpoint |
+| `method` | HTTP method; default `POST` with a `body`, `GET` without |
+| `headers` | extra request headers |
+| `body` | request body: a JSON object (sent as `application/json`) or a string |
+| `tokenPath` | dot path to the token in a JSON answer, such as `data.accessToken`; without it the whole answer, trimmed, is the token |
+| `refreshSeconds` | fetch a new token this often; without it the token must be a JWT with `exp` and the next fetch comes at 80% of its remaining life |
+| `timeoutSeconds` | time limit of one fetch, default 15 |
+| `awsSigV4` | sign the request: `region`, `service` (`lambda` for a function URL, `execute-api` for API Gateway), `accessKeyId`, `secretAccessKey`, optional `sessionToken` (left out when it expands to nothing) |
+
+Secrets come from the environment only: `${VARS}` expand in `url`, `headers`, every string of
+`body` and the `awsSigV4` keys, so the config file holds no secret. In Kubernetes, put them into a
+Secret and pass it as environment variables (see [Kubernetes](#kubernetes)). A token, a key, a
+request body or an answer never appears in a log line, an error, a metric or the landing page;
+errors name the endpoint's host and what went wrong (`answered HTTP 403`, `ECONNREFUSED`,
+`the answer has no string at "data.accessToken"`). A redirect is an error: the request and its
+headers go to the configured host only.
+
+When the source fails:
+
+- The first token is fetched before the first check. If that fails, the failure is logged and
+  retried, the checks start anyway and fail with result `error` and
+  `auth: no token yet: <reason>`. The process keeps running.
+- A failed refresh keeps the last good token and is retried after 5 seconds, doubling up to 60
+  seconds, each failure logged as `auth token refresh failed, keeping the last good token`. The
+  checks keep passing while that token is valid.
+- Once a JWT's `exp` has passed with no new token, every check fails with
+  `auth: the token expired <N>s ago and no new one could be fetched: <reason>`, without calling the
+  server. A token that is not a JWT has no known expiry and is sent until a new one replaces it.
+- The first successful retry brings the checks back, no restart needed.
+- A config reload restarts the source when its settings changed; the running one serves until the
+  new one has made its first fetch.
+
+Metrics, exported only when a token source is configured:
+`grpc_streams_checker_auth_token_refresh_total{result="ok|error"}` (both start at 0; for a file, a
+read of a changed file or a failed read) and
+`grpc_streams_checker_auth_token_last_refresh_timestamp_seconds` (0 before the first success). The
+alert `GrpcStreamsCheckerAuthTokenRefreshFailing` fires when every fetch of the last 10 minutes
+failed, for 5 minutes. Time left before a one-hour token refreshed at 80% expires, for a panel:
+
+```promql
+3600 - (time() - grpc_streams_checker_auth_token_last_refresh_timestamp_seconds)
+```
+
+The [demo stack](#demo-stack-one-command) runs this: `checker-auth` checks `auth_quotes` on a server
+that accepts only a valid token in `accesstoken`, with tokens valid 60 seconds from a SigV4-signed
+endpoint. `docker compose stop demo-tokens` shows the last token used until it expires, then failed
+checks; `docker compose start demo-tokens` brings them back.
+
+For other auth (mTLS, other signing schemes) extend the single seam in [`src/auth.js`](src/auth.js).
 
 ## Supplying your `.proto` files
 
@@ -823,11 +942,13 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 | `grpc_stream_last_success_timestamp_seconds` | gauge | when this stream last fully passed |
 | `grpc_stream_last_run_timestamp_seconds` | gauge | when the checker last completed a check of any stream |
 | `grpc_streams_checker_build_info{version}` | gauge | always 1; `version` is the version of the running checker, for example `count by (version) (grpc_streams_checker_build_info)` |
+| `grpc_streams_checker_auth_token_refresh_total{result}` | counter | fetches of the auth token from [`auth.tokenSource`](#short-lived-tokens), `ok`/`error`; both start at 0; only with a token source |
+| `grpc_streams_checker_auth_token_last_refresh_timestamp_seconds` | gauge | when the last fetch of the auth token succeeded, 0 before the first; only with a token source |
 
 ## Alerting
 
 Ready-made Prometheus rules ship in
-[`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): twelve threshold
+[`deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`](deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml): thirteen threshold
 alerts with severities, `for:` windows, and runbook-style descriptions, plus two error budget alerts
 and the recording rules they use, copy-paste compatible with plain Prometheus `rule_files:` and with
 a prometheus-operator `PrometheusRule`.
@@ -838,7 +959,7 @@ The two kinds of alerts answer different questions:
   `GrpcStreamPayloadInvalid`, `GrpcStreamDataStale`, `GrpcStreamErrors`,
   `GrpcStreamHoldResetting`, `GrpcStreamHoldInvalidFrames`, `GrpcStreamHoldNotDelivering`,
   `GrpcStreamNoRecentSuccess`,
-  `GrpcStreamsCheckerDead`,
+  `GrpcStreamsCheckerDead`, `GrpcStreamsCheckerAuthTokenRefreshFailing`,
   `GrpcStreamSeriesAbsent`): a stream or the checker is broken now.
 - **Error budget alerts** (`GrpcStreamErrorBudgetBurnFast`, `GrpcStreamErrorBudgetBurnSlow`): failed
   checks are spending the error budget of an SLO, even when no single failure lasts long enough for
@@ -898,6 +1019,11 @@ does. With a silent stream and `maxSilenceSeconds: 10` the gauge reaches 3 after
 and the alert fires 2 minutes after the first rule evaluation that sees it; with a target that refuses connections the attempts fail at once and the
 backoff (1, 2, 4 s) reaches 3 within seconds. The periodic check of the same stream usually fires
 `GrpcStreamDown` too.
+
+`GrpcStreamsCheckerAuthTokenRefreshFailing` (warning) watches the
+[token source](#short-lived-tokens): fetches failed in the last 10 minutes and none succeeded, for
+5 minutes. A single failed fetch that the next retry repairs does not fire it. The checks keep the
+last good token until it expires, so this alert can come before `GrpcStreamDown`.
 
 ### Error budget alerts
 
@@ -1038,7 +1164,7 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
 
 Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
 and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.11.0 -f my-values.yaml`.
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.12.0 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.

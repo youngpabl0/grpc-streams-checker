@@ -15,7 +15,8 @@
 # intervalSeconds) see the README, section Alerting.
 # GrpcStreamHoldResetting, GrpcStreamHoldInvalidFrames and
 # GrpcStreamHoldNotDelivering watch the long-lived subscription of streams with "hold" in the config; without
-# such streams they never fire.
+# such streams they never fire. GrpcStreamsCheckerAuthTokenRefreshFailing
+# fires only with an auth.tokenSource in the config.
 #
 # The threshold alerts say that a stream is broken now. The error budget
 # alerts at the end of the group say that failed checks are spending the
@@ -245,6 +246,28 @@ groups:
             a run in 2 minutes, or its metrics are gone (process dead or scrape
             failing). Dead monitoring masquerades as healthy streams; treat as
             critical.
+
+      # ------------------------------------------------------------------
+      # The checker cannot get a new auth token (auth.tokenSource): fetches
+      # failed in the last 10 minutes and none succeeded. The checks still
+      # send the last good token until it expires; after that they fail.
+      # Without a token source the series do not exist and this never fires.
+      # ------------------------------------------------------------------
+      - alert: GrpcStreamsCheckerAuthTokenRefreshFailing
+        expr: >-
+          sum without (result) (increase(grpc_streams_checker_auth_token_refresh_total{result="error"}[10m])) > 0
+          unless sum without (result) (increase(grpc_streams_checker_auth_token_refresh_total{result="ok"}[10m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'grpc-streams-checker{{ with $labels.instance }} at {{ . }}{{ end }} cannot refresh its auth token'
+          description: >-
+            Every fetch of the auth token from auth.tokenSource in the last 10
+            minutes failed. The checks send the last good token until it
+            expires, then fail with "auth: the token expired". The checker log
+            line "auth token refresh failed" names the reason (an HTTP status,
+            a network error, a missing token in the answer).
 
       # ------------------------------------------------------------------
       # A stream that reported 10 minutes ago is gone from metrics
