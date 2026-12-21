@@ -12,6 +12,10 @@ client.collectDefaultMetrics({ register });
 // Per-stream check metrics carry `endpoint` ("ip:port") for streams with
 // perEndpoint, one series per address; other streams leave it out, so their
 // series are the same as without the label. The hold metrics never carry it.
+// Every per-stream series also carries the custom labels of its stream
+// ("labels" in the config): the label names are those of the whole config
+// (useLabelNames), and a stream without one of them leaves it out, as with
+// `endpoint`.
 
 // ---- liveness of the stream itself -----------------------------------------
 
@@ -97,6 +101,19 @@ const probeSuccessRatio = new client.Gauge({
   registers: [register],
 });
 
+// One series per stream (per endpoint with perEndpoint), its labels taken from
+// the last frame of the last passed check ("infoLabels" in the config).
+const lastFrameInfo = new client.Gauge({
+  name: 'grpc_stream_last_frame_info',
+  help: 'Always 1; the labels set by the stream\'s infoLabels carry values from the last frame of its last passed check.',
+  labelNames: ['stream', 'method', 'addr', 'dc', 'endpoint'],
+  registers: [register],
+});
+
+// The labels of the info series of every stream (and endpoint), by the JSON of
+// its check labels: the one series to replace when the values change.
+const infoSeries = new Map();
+
 // ---- series that start at 0 -------------------------------------------------
 
 const CHECK_RESULTS = ['ok', 'timeout', 'insufficient_frames', 'slow_first_frame', 'frame_gap', 'validation_failed', 'stale', 'error'];
@@ -150,7 +167,7 @@ const HOLD_RESET_REASONS = ['silence', 'ended', 'error'];
 // Frame counts and last frame time of every running hold, by series key. A frame
 // only updates these numbers; the three families below read them at scrape time.
 const holds = new Map();
-const seriesKey = (labels) => JSON.stringify([labels.stream, labels.method, labels.addr, labels.dc]);
+const seriesKey = (labels) => JSON.stringify(labels);
 
 const holdResetsTotal = new client.Counter({
   name: 'grpc_stream_hold_resets_total',
@@ -346,6 +363,30 @@ function recordCheck(labels, out) {
   if (out.probes) probeSuccessRatio.set(labels, out.probesOk / out.probes);
   else probeSuccessRatio.remove(labels);
   if (out.result === 'ok') lastSuccess.set(labels, Math.floor(Date.now() / 1000));
+  if (out.result === 'ok' && out.info) setInfo(labels, { ...labels, ...out.info });
+}
+
+/** Make `series` the one info series of the stream (or endpoint) with `labels`. */
+function setInfo(labels, series) {
+  const key = JSON.stringify(labels);
+  const previous = infoSeries.get(key);
+  if (previous && JSON.stringify(previous) !== JSON.stringify(series)) lastFrameInfo.remove(previous);
+  lastFrameInfo.set(series, 1);
+  infoSeries.set(key, series);
+}
+
+/**
+ * Remove the info series of a stream and of all its endpoints (a config
+ * reload changed or dropped its "infoLabels").
+ *
+ * @param {object} labels the stream's labels, without endpoint
+ */
+function removeInfoSeries(labels) {
+  for (const [key, series] of infoSeries) {
+    if (!Object.keys(labels).every((k) => series[k] === labels[k])) continue;
+    lastFrameInfo.remove(series);
+    infoSeries.delete(key);
+  }
 }
 
 // Every family keyed by a stream; the last three carry one more label.
@@ -364,11 +405,59 @@ const STREAM_FAMILIES_EXTRA_LABEL = [checkTotal, errorTotal, validationFailTotal
  */
 async function removeCheckSeries(labels) {
   for (const family of STREAM_FAMILIES) family.remove(labels);
+  const info = infoSeries.get(JSON.stringify(labels));
+  if (info) lastFrameInfo.remove(info);
+  infoSeries.delete(JSON.stringify(labels));
   for (const family of STREAM_FAMILIES_EXTRA_LABEL) {
     for (const { labels: series } of (await family.get()).values) {
       if (series.endpoint === labels.endpoint && Object.keys(labels).every((k) => series[k] === labels[k])) family.remove(series);
     }
   }
+}
+
+// Every family keyed by a stream (the hold families too), with the label names
+// it was created with: useLabelNames() adds the custom names to them.
+const PER_STREAM_FAMILIES = [
+  ...STREAM_FAMILIES, ...STREAM_FAMILIES_EXTRA_LABEL,
+  holdResetsTotal, holdDurationSeconds, holdLastFrame, holdFramesTotal, holdInvalidFramesTotal, holdConsecutiveFailures,
+];
+const ownLabelNames = new Map([...PER_STREAM_FAMILIES, lastFrameInfo].map((f) => [f, f.labelNames]));
+let customNames = [];
+let infoNames = [];
+
+/** Give `family` its own label names plus `extra`, and drop every series it has. */
+function relabel(family, extra) {
+  family.labelNames = [...ownLabelNames.get(family), ...extra];
+  family.sortedLabelNames = [...family.labelNames].sort();
+  family.reset();
+}
+
+/**
+ * Set the custom label names of the per-stream series: `labelNames` (the
+ * names of "labels" over all streams) on every per-stream family, and
+ * `infoLabelNames` on the info series as well. A metric's label names are
+ * fixed, so a family whose names change starts empty: a change of
+ * `labelNames` drops every per-stream series and every hold's counts, and the
+ * caller starts its streams' series and holds anew (counters restart at 0);
+ * a change of `infoLabelNames` alone drops only the info series, which come
+ * back with the next passed check of each stream.
+ *
+ * @param {string[]} labelNames
+ * @param {string[]} infoLabelNames
+ * @return {boolean} true if `labelNames` changed and every per-stream series is gone
+ */
+function useLabelNames(labelNames = [], infoLabelNames = []) {
+  const changed = JSON.stringify(labelNames) !== JSON.stringify(customNames);
+  if (!changed && JSON.stringify(infoLabelNames) === JSON.stringify(infoNames)) return false;
+  if (changed) {
+    for (const family of PER_STREAM_FAMILIES) relabel(family, labelNames);
+    holds.clear();
+  }
+  relabel(lastFrameInfo, [...labelNames, ...infoLabelNames]);
+  infoSeries.clear();
+  customNames = labelNames;
+  infoNames = infoLabelNames;
+  return changed;
 }
 
 /**
@@ -401,6 +490,9 @@ module.exports = {
   validationFailTotal,
   dataAgeSeconds,
   probeSuccessRatio,
+  lastFrameInfo,
+  removeInfoSeries,
+  useLabelNames,
   lastSuccess,
   lastRun,
   buildInfo,

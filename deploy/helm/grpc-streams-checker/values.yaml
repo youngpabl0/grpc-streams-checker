@@ -140,4 +140,8 @@ prometheusRule:
   enabled: false
   # match your Prometheus's ruleSelector, e.g. release: kube-prometheus-stack
   labels: {}
+  # Custom labels of the streams ("labels" in the config) that the alerts and
+  # recording rules which sum series keep, so Alertmanager can route by them,
+  # e.g. [team]. Alerts on single series keep every label without this.
+  extraLabels: []
   additionalGroups: []

@@ -34,6 +34,7 @@
  */
 'use strict';
 
+const os = require('os');
 const path = require('path');
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
@@ -58,6 +59,8 @@ const cycleSeconds = Number(flag('cycle') || 0);
 const reflection = process.argv.includes('--reflection');
 const stallMs = Number(flag('stall') || 0) * 1000;
 const tokenHeader = flag('require-token');
+// Sent in every tick: tells which replica answered ("infoLabels" in the demo stack).
+const hostname = os.hostname();
 
 const CYCLE = ['normal', 'slow', 'broken', 'silent', 'error'];
 const startedAt = Date.now();
@@ -100,9 +103,9 @@ function pushTicks(call, nextSymbol) {
         call.write({ symbol: '', price: 0, ts: 0 }); // fails "fields" validation
       } else if (mode === 'stale') {
         // the same snapshot over and over: frames flow, payloads are valid, data is old
-        call.write({ symbol, price: 50123.45, ts: startedAt - 60000 });
+        call.write({ symbol, price: 50123.45, ts: startedAt - 60000, server: hostname });
       } else {
-        call.write({ symbol, price: 50000 + Math.random() * 1000, ts: Date.now() });
+        call.write({ symbol, price: 50000 + Math.random() * 1000, ts: Date.now(), server: hostname });
       }
       next();
     }, baseDelay + Math.random() * jitterMs);
@@ -154,8 +157,8 @@ function getPrice(call, callback) {
   const symbol = call.request.symbol || 'BTCUSD';
   const timer = setTimeout(() => {
     if (mode === 'broken') callback(null, { symbol: '', price: 0, ts: 0 });
-    else if (mode === 'stale') callback(null, { symbol, price: 50123.45, ts: startedAt - 60000 });
-    else callback(null, { symbol, price: 50000 + Math.random() * 1000, ts: Date.now() });
+    else if (mode === 'stale') callback(null, { symbol, price: 50123.45, ts: startedAt - 60000, server: hostname });
+    else callback(null, { symbol, price: 50000 + Math.random() * 1000, ts: Date.now(), server: hostname });
   }, (mode === 'slow' ? 1500 : delayMs) + Math.random() * jitterMs);
   call.on('cancelled', () => clearTimeout(timer));
 }

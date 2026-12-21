@@ -35,6 +35,14 @@ const LATE_FIRST_FRAME_WARN_MS = 5000;
 // probesPerRun opens that many streams at once on every run; the cap stops a typo.
 const MAX_PROBES_PER_RUN = 100;
 
+// Custom labels ("labels", "infoLabels"): Prometheus label names, other than
+// the labels the checker sets on per-stream series and the scrape labels of
+// Prometheus. Every per-stream series carries every name used in the config,
+// so the number of names is capped.
+const LABEL_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const RESERVED_LABELS = ['stream', 'method', 'addr', 'dc', 'endpoint', 'result', 'code', 'rule', 'reason', 'le', 'job', 'instance'];
+const MAX_LABEL_NAMES = 10;
+
 /** Why `value` is not a usable positive number, or null if it is. */
 function numberProblem(value, integer, max) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 'must be a positive number';
@@ -44,6 +52,26 @@ function numberProblem(value, integer, max) {
 }
 
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * Problems of `what` (a "labels" or "infoLabels" object): it must map label
+ * names to strings, non-empty ones when `paths`.
+ */
+function labelProblems(what, map, paths) {
+  const kind = paths ? 'field paths like "meta.version"' : 'string values';
+  if (!isObject(map) || !Object.values(map).every((v) => typeof v === 'string' && (!paths || v))) {
+    return [`${what} must be an object of label names to ${kind}`];
+  }
+  const problems = [];
+  for (const name of Object.keys(map)) {
+    if (!LABEL_NAME.test(name) || name.startsWith('__')) {
+      problems.push(`${what}: "${name}" is not a label name (letters, digits and "_", not starting with a digit or "__")`);
+    } else if (RESERVED_LABELS.includes(name)) {
+      problems.push(`${what}: "${name}" is taken by the checker or by the Prometheus scrape (${RESERVED_LABELS.join(', ')})`);
+    }
+  }
+  return problems;
+}
 
 const URL_SOURCE_KEYS = ['url', 'method', 'headers', 'body', 'tokenPath', 'refreshSeconds', 'timeoutSeconds', 'awsSigV4'];
 const SIGV4_KEYS = ['region', 'service', 'accessKeyId', 'secretAccessKey', 'sessionToken'];
@@ -188,6 +216,10 @@ function loadConfig(configPath, env = process.env) {
   } else if (cfg.streams.length === 0) {
     problems.push('config has no streams: nothing to check');
   }
+
+  const defaultLabels = cfg.labels === undefined ? {} : cfg.labels;
+  const defaultLabelProblems = labelProblems('"labels"', defaultLabels, false);
+  problems.push(...defaultLabelProblems);
 
   const seen = new Set();
   cfg.streams.forEach((s, i) => {
@@ -364,6 +396,13 @@ function loadConfig(configPath, env = process.env) {
     if (!s.reflection && !s.proto) {
       problems.push(`${tag}: missing required field "proto" (or set "reflection": true to load the schema from the server)`);
     }
+    // labels: the config's default labels, the stream's own over them, sorted by name.
+    const own = s.labels === undefined ? {} : s.labels;
+    const ownProblems = labelProblems(`${tag}: "labels"`, own, false);
+    problems.push(...ownProblems);
+    const merged = { ...(defaultLabelProblems.length ? {} : defaultLabels), ...(ownProblems.length ? {} : own) };
+    s.labels = Object.fromEntries(Object.entries(merged).sort(([a], [b]) => (a < b ? -1 : 1)));
+    if (s.infoLabels !== undefined) problems.push(...labelProblems(`${tag}: "infoLabels"`, s.infoLabels, true));
     if (s.name) {
       if (seen.has(s.name)) problems.push(`duplicate stream name "${s.name}": metric series would collide`);
       seen.add(s.name);
@@ -373,6 +412,25 @@ function loadConfig(configPath, env = process.env) {
     }
     if (!s.addr && !cfg.addr) {
       problems.push(`${tag}: no addr: set a top-level "addr" or a per-stream override`);
+    }
+  });
+
+  // Every per-stream series carries every custom label name of the config
+  // (empty where a stream does not set it), and the info series also every
+  // name of "infoLabels"; an "infoLabels" name must not repeat a "labels" one.
+  const streams = cfg.streams.filter(isObject);
+  const namesOf = (key) => [...new Set(streams.flatMap((s) => (isObject(s[key]) ? Object.keys(s[key]) : [])))].sort();
+  cfg.labelNames = namesOf('labels');
+  cfg.infoLabelNames = namesOf('infoLabels');
+  for (const [key, names] of [['labels', cfg.labelNames], ['infoLabels', cfg.infoLabelNames]]) {
+    if (names.length > MAX_LABEL_NAMES) {
+      problems.push(`"${key}" use ${names.length} label names over all streams, at most ${MAX_LABEL_NAMES}: ${names.join(', ')}`);
+    }
+  }
+  cfg.streams.forEach((s, i) => {
+    const clash = isObject(s) && isObject(s.infoLabels) ? Object.keys(s.infoLabels).filter((name) => cfg.labelNames.includes(name)) : [];
+    if (clash.length) {
+      problems.push(`${s.name ? `stream "${s.name}"` : `streams[${i}]`}: "infoLabels" ${clash.map((n) => `"${n}"`).join(', ')} also used in "labels"`);
     }
   });
 

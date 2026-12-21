@@ -5,6 +5,65 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.12.0] - 2026-12-21
+
+### Added
+- Custom labels: `"labels": { "team": "payments" }` on a stream, and a
+  top-level `"labels"` as the default of every stream (the stream's own
+  win name by name; `""` leaves a default out). They are on every
+  per-stream series of the stream: the check metrics, the hold metrics,
+  the series of every endpoint with `perEndpoint` and the info series.
+  Every per-stream metric carries the label names used anywhere in the
+  config; a stream without one of them leaves it out, like `endpoint`.
+- `grpc_stream_last_frame_info`, opt-in per stream with
+  `"infoLabels": { "server": "meta.server" }`: after each passed check it
+  is 1 with labels whose values come from the check's last frame (as
+  strings, cut to 100 characters; a missing field gives an empty value).
+  A stream has exactly one such series at any time (one per endpoint
+  with `perEndpoint`): a changed value replaces the series in the same
+  check, a failed check leaves the last one. Meant for identifiers that
+  change seldom (version, instance, node), since each new value is a new
+  series in Prometheus.
+- The check log line and the webhook body carry a stream's custom labels
+  under `labels`.
+- Helm chart value `prometheusRule.extraLabels` (for example `[team]`):
+  adds the labels to every `by (stream, method, addr, dc` of the alert
+  and recording rules, so `GrpcStreamFirstFrameSlow`,
+  `GrpcStreamHoldResetting`, `GrpcStreamHoldInvalidFrames` and the error
+  budget alerts keep them and Alertmanager can route by them. The rules
+  on single series keep every label without it. Covered by a second
+  promtool test file.
+- Demo: `btc_quotes` and `silent_quotes` carry `team="pricing"`;
+  `pool_quotes` exports the host name of each replica with `infoLabels`
+  (new field `server` in `PriceTick` of `examples/price.proto`, sent by
+  the demo server). README section "Custom labels".
+
+### Changed
+- Config validation: a label name must be a Prometheus label name, not
+  start with `__`, and not be `stream`, `method`, `addr`, `dc`,
+  `endpoint`, `result`, `code`, `rule`, `reason`, `le`, `job` or
+  `instance`; values are strings (`infoLabels` paths non-empty); at most
+  10 names over all streams for `labels` and 10 for `infoLabels`; an
+  `infoLabels` name cannot also be a `labels` name. A bad one stops the
+  checker with exit code 2 and names the stream.
+- Config reload: a stream whose label values change is replaced like a
+  renamed stream (series with the old values removed, counters at 0, hold
+  reopened, webhook state forgotten). A reload that changes the set of
+  label names starts every per-stream series anew with the new names:
+  counters restart at 0 and holds reopen, and no series with the old
+  names is left. A reload that changes only `infoLabels` drops the
+  affected info series until the next passed check.
+- Helm chart 0.14.0 with appVersion 2.12.0.
+
+### Upgrading
+- Nothing changes for a config without `labels` or `infoLabels`: no
+  metric, label, alert or log field is renamed or removed and no port
+  changed.
+- Log and webhook consumers see a new field `labels` only for streams
+  with custom labels.
+- After you add labels, an alert built on a `sum by (stream, method,
+  addr, dc)` of your own drops them: add them to its `by` clause.
+
 ## [2.11.0] - 2026-12-21
 
 ### Added

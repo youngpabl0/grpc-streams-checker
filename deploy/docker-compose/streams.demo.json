@@ -14,7 +14,8 @@
       "service": "PriceService",
       "method": "PriceStream",
       "request": { "symbol": "BTCUSD" },
-      "expect": { "fields": ["symbol", "price", "ts"], "match": { "symbol": "BTCUSD" } }
+      "expect": { "fields": ["symbol", "price", "ts"], "match": { "symbol": "BTCUSD" } },
+      "labels": { "team": "pricing" }
     },
     {
       "name": "eth_quotes",
@@ -89,7 +90,8 @@
       "request": { "symbol": "DOTUSD" },
       "expect": { "fields": ["symbol", "price", "ts"] },
       "maxFirstFrameMs": 1000,
-      "hold": { "maxSilenceSeconds": 5 }
+      "hold": { "maxSilenceSeconds": 5 },
+      "labels": { "team": "pricing" }
     },
     {
       "name": "stale_quotes",
@@ -136,7 +138,8 @@
       "method": "PriceStream",
       "request": { "symbol": "AVAXUSD" },
       "expect": { "fields": ["symbol", "price", "ts"] },
-      "maxFirstFrameMs": 1000
+      "maxFirstFrameMs": 1000,
+      "infoLabels": { "server": "server" }
     },
     {
       "name": "btc_price",

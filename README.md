@@ -130,7 +130,11 @@ rule), and one flaky server (`flaky_quotes`, three probes per run) that cycles t
 broken, silent and `UNAVAILABLE` every 3 minutes, so failures and recoveries show up on the graphs.
 `pool_quotes` checks three replicas behind one name, `demo-pool`, with
 [`perEndpoint`](#every-replica-on-its-own-perendpoint): two pass, the silent one fails every run and
-fires `GrpcStreamDown` for its `endpoint` alone.
+fires `GrpcStreamDown` for its `endpoint` alone; its
+[`infoLabels`](#custom-labels) export the host name of the replica behind each endpoint in
+`grpc_stream_last_frame_info`. `btc_quotes` and `silent_quotes` carry the
+[custom label](#custom-labels) `team="pricing"`, which reaches the `GrpcStreamDown` alert of
+`silent_quotes`.
 Two more streams also hold a subscription open ([`hold`](#long-lived-subscription-hold)): `stalling_quotes`, whose server
 sends frames for 20 seconds and then keeps every stream open and silent, so each check passes while
 the held stream is reset by `silence` about every 26 seconds and `GrpcStreamHoldResetting` fires
@@ -159,6 +163,7 @@ the variable at the top).
   "firstFrameTimeoutMs": 5000,      // budget for collecting minFrames
   "minFrames": 3,                   // frames to demand per check (sustained flow)
   "protoIncludeDirs": ["protos"],   // resolve `import` statements inside protos
+  "labels": { "env": "prod" },      // optional: custom labels of every stream, see "Custom labels"
 
   "auth": {                         // optional; ${VARS} expand from the environment
     "token": "${GRPC_TOKEN}",       // → authorization: Bearer <token>
@@ -194,6 +199,8 @@ the variable at the top).
       // "probesPerRun": 3,                // calls per run at once, each on its own connection (1 to 100)
       // "perEndpoint": true,              // check every address of the addr's host name on its own
       // "hold": { "maxSilenceSeconds": 10 }, // also keep one subscription open, see "Long-lived subscription"
+      // "labels": { "team": "payments" },    // custom labels of this stream's series, over the top-level ones
+      // "infoLabels": { "version": "meta.version" }, // labels of grpc_stream_last_frame_info from the last frame
       "addr": "other-host:443",            // per-stream override
       "tls": true,                         // per-stream override
       "expect": {                          // payload validation, per frame
@@ -605,6 +612,85 @@ periodic checks, and reports what happens to it:
   cancelled and its series removed, and no reset is counted for a cancel by the checker itself
   (reload or shutdown).
 
+### Custom labels
+
+One checker often watches the streams of several teams. `labels` adds labels of your own to every
+series of a stream, so Alertmanager can route its alerts and dashboards can filter by them;
+`infoLabels` exports which backend object answered the last check.
+
+```json
+{
+  "labels": { "env": "prod" },
+  "streams": [
+    { "name": "btc_quotes", "...": "...", "labels": { "team": "pricing" } },
+    { "name": "pool_quotes", "...": "...", "perEndpoint": true, "infoLabels": { "server": "server" } }
+  ]
+}
+```
+
+- The top-level `labels` apply to every stream; a stream's own `labels` win name by name. An empty
+  value (`"team": ""`) leaves a default out for one stream: Prometheus treats an empty label as no
+  label.
+- They are on every per-stream series of the stream: the check metrics, the
+  [hold](#long-lived-subscription-hold) metrics, the series of every
+  [endpoint](#every-replica-on-its-own-perendpoint) and the info series below. The series that are
+  not per stream (`grpc_stream_last_run_timestamp_seconds`, `grpc_streams_checker_*`) have none.
+- A metric has one set of label names, so every per-stream metric carries the names used anywhere
+  in the config, and a stream without one of them leaves it out, as a stream without
+  `perEndpoint` leaves out `endpoint`.
+- Names are Prometheus label names (letters, digits and `_`, not starting with a digit or `__`) and
+  cannot be a label the checker sets or a usual scrape label: `stream`, `method`, `addr`, `dc`,
+  `endpoint`, `result`, `code`, `rule`, `reason`, `le`, `job`, `instance`. Values are strings. At
+  most 10 names over all streams for `labels`, and 10 for `infoLabels`; an `infoLabels` name cannot
+  also be a `labels` name. A bad one stops the checker with exit code 2 and names the stream.
+- The [check log line and the webhook body](#check-log-and-state-webhook) carry them under
+  `labels`.
+- Alerts: the shipped rules that look at one series (`GrpcStreamDown`, `GrpcStreamPayloadInvalid`,
+  `GrpcStreamDataStale`, `GrpcStreamErrors`, `GrpcStreamStuttering`, `GrpcStreamHoldNotDelivering`,
+  `GrpcStreamNoRecentSuccess`, `GrpcStreamSeriesAbsent`) keep every label as it is. The rules that
+  sum series by stream (`GrpcStreamFirstFrameSlow`, `GrpcStreamHoldResetting`,
+  `GrpcStreamHoldInvalidFrames`, the error budget recording rules and alerts) keep only the labels
+  they group by: list yours in the chart value `prometheusRule.extraLabels` (for example `[team]`),
+  which adds them to every `by (stream, method, addr, dc` of the rules, or add them to those `by`
+  clauses yourself when you load the file as is. `GrpcStreamsCheckerDead` and
+  `GrpcStreamsCheckerAuthTokenRefreshFailing` watch the checker, not a stream, and carry no custom
+  label. `GrpcStreamSeriesAbsent` compares streams by `stream`, `method`, `addr` and `dc` only, so
+  a changed label value does not fire it.
+- The bundled dashboard does not know your label names. To filter it by `team`, add a variable in
+  the dashboard settings (Variables > New variable, type Query, query
+  `label_values(grpc_stream_up, team)`, Multi-value and Include All on) and add `team=~"$team"` to
+  the selectors of the panels next to `stream=~"$stream"`.
+
+With `infoLabels` (`{ "label": "dotted.path" }`) every passed check of the stream also sets
+`grpc_stream_last_frame_info{stream, method, addr, dc, <labels>, <infoLabels>} 1`, the values taken
+from the last frame of the check. The demo stack's `pool_quotes` exports the host name of the
+replica that sent the frame, one series per endpoint:
+
+```text
+grpc_stream_last_frame_info{stream="pool_quotes",method="PriceStream",addr="demo-pool:50051",dc="demo",endpoint="172.18.0.5:50051",server="a1b2c3d4e5f6"} 1
+```
+
+- The stream has exactly one info series at any time (one per endpoint with `perEndpoint`): when a
+  value changes, the series with the old value is removed in the same check. A failed check leaves
+  the last one as it is; it is set again on the next passed check.
+- A value is the field's value as a string, cut to 100 characters; a missing field gives an empty
+  value, a message or a list its JSON, bytes their base64. Same names and limits as `labels`.
+- It is for identifiers that change seldom: a version, an instance, a node, a build. Each new value
+  is a new series in Prometheus, kept there until its retention ends, so a price, a timestamp or a
+  request ID would fill the database with series. The checker itself keeps only one per stream.
+- Join it to another metric by the stream's labels, for example the failing endpoints with the
+  server that answered their last passed check:
+  `(grpc_stream_up == 0) * on (stream, method, addr, dc, endpoint) group_left (server) grpc_stream_last_frame_info`.
+- Only the periodic check sets it, not the held subscription.
+
+On a [config reload](#reloading-the-config) a stream whose label values change is a new stream:
+its series with the old values are removed, its counters start at 0, its hold opens again and the
+webhook forgets its state. A reload that changes the set of label names (a name added or removed
+anywhere in the config) starts every per-stream series anew, since a metric's label names are
+fixed: every counter restarts at 0 (`rate()` and `increase()` treat it as a counter reset), every
+hold opens again, and no series with the old names is left. A reload that changes only
+`infoLabels` names or paths drops the info series, which come back with the next passed check.
+
 ### Reloading the config
 
 In daemon mode the checker picks up a changed config without a restart: on `SIGHUP`
@@ -622,6 +708,9 @@ follows symlinks, so a file replaced by rename and a Kubernetes ConfigMap update
   are removed from every metric, so `/metrics` does not keep them, its endpoint series too. A
   stream that turns `perEndpoint` on loses its series without `endpoint`; one that turns it off
   loses its endpoint series. A check that was running for such a stream records nothing.
+- A changed value of a [custom label](#custom-labels) replaces the stream's series like a changed
+  `stream` label; a changed set of custom label names starts every per-stream series anew, its
+  counters at 0.
 - Environment variables (`PORT`, `ADDR`, `DC` and the other overrides) and the `--only` flag are
   read at startup; changing them needs a restart. `--once` does not watch the file.
 
@@ -644,6 +733,7 @@ same fields, `null` where the check measured nothing:
 | `durationMs` | wall time of the check |
 | `failedRule`, `error` | the failed payload rule and the error message |
 | `probes`, `probesOk` | probes in the check and how many passed ([`probesPerRun`](#several-probes-per-run) above 1) |
+| `labels` | the stream's [custom labels](#custom-labels), only for a stream that has any |
 
 With a top-level `webhook` the checker also POSTs a JSON body when a stream changes state, so a
 chat or paging tool hears about it without Prometheus in the path:
@@ -653,6 +743,9 @@ chat or paging tool hears about it without Prometheus in the path:
  "previousState":"ok","state":"failing","result":"timeout","code":null,
  "error":"no frame within 5000ms","time":"2026-12-14T10:00:00.000Z"}
 ```
+
+A stream with [custom labels](#custom-labels) also gets them in `labels`, for example
+`"labels":{"team":"payments"}`, and `endpoint` stays out of the body: it notifies per stream.
 
 - States are `ok` and `failing` (any result but `ok`). A notification goes out on `ok` to
   `failing` and on `failing` to `ok`; the first check of a stream notifies only if it fails
@@ -936,7 +1029,8 @@ automatically; you only need `protoIncludeDirs` for *your* shared imports.
 Served at `:4777/metrics` (`/healthz` for liveness; `/` is a small page that links both). Labels on
 every per-stream metric: `stream`, `method` (the RPC method, which powers per-method dashboards),
 `addr`, `dc`; the check metrics of a stream with [`perEndpoint`](#every-replica-on-its-own-perendpoint)
-also carry `endpoint`, one series per address. Durations and ages are in seconds, except the deprecated
+also carry `endpoint`, one series per address, and every per-stream metric carries the
+[custom labels](#custom-labels) of the config. Durations and ages are in seconds, except the deprecated
 `grpc_stream_max_inter_frame_ms`, which is in milliseconds; timestamps are Unix seconds. The
 Node.js client also exports the standard `process_*` and `nodejs_*` metrics of the checker process.
 
@@ -987,6 +1081,7 @@ sum by (method) (rate(grpc_stream_check_total[5m]))
 | `grpc_stream_hold_consecutive_failures` | gauge | attempts in a row to open the held subscription that got no frame; 0 once a frame arrives; starts at 0 |
 | `grpc_stream_hold_invalid_frames_total{rule}` | counter | held frames that failed the stream's `expect` rules: `missing_field`/`mismatch`/`out_of_range`; only for streams with `expect` |
 | `grpc_stream_last_success_timestamp_seconds` | gauge | when this stream last fully passed |
+| `grpc_stream_last_frame_info` | gauge | always 1; one series per stream (per endpoint), its [`infoLabels`](#custom-labels) carry values from the last frame of the last passed check; only for streams with `infoLabels` |
 | `grpc_stream_last_run_timestamp_seconds` | gauge | when the checker last completed a check of any stream |
 | `grpc_streams_checker_build_info{version}` | gauge | always 1; `version` is the version of the running checker, for example `count by (version) (grpc_streams_checker_build_info)` |
 | `grpc_streams_checker_auth_token_refresh_total{result}` | counter | fetches of the auth token from [`auth.tokenSource`](#short-lived-tokens), `ok`/`error`; both start at 0; only with a token source |
@@ -1119,7 +1214,8 @@ failed checks in 30 days. For a stream checked every 30 seconds (120 checks an h
 The target is one number in the rules file: edit `0.99` in the recording rule
 `grpc_stream:slo_error_budget:ratio` (`expr: vector(1 - 0.99)`); every burn-rate alert follows it.
 At 99.9% the fast alert would page on 2 failed checks in an hour, which is noise for a check every
-30 seconds. The Helm chart ships the file as it is; to run another target with the chart, turn
+30 seconds. The Helm chart ships the file as it is (`prometheusRule.extraLabels` only adds labels
+to its `by` clauses); to run another target with the chart, turn
 `prometheusRule.enabled` off and load your edited copy of the file.
 
 The shares do not depend on the check interval, but the counts do: a stream with
@@ -1211,7 +1307,7 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
 
 Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
 and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.13.0 -f my-values.yaml`.
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.14.0 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.
@@ -1252,7 +1348,8 @@ prometheusRule:
 ```
 
 Other values: `existingConfigMap` / `existingProtosConfigMap` to bring your own ConfigMaps,
-`prometheusRule.additionalGroups` to append your own rule groups, `scrapeAnnotations` for
+`prometheusRule.additionalGroups` to append your own rule groups, `prometheusRule.extraLabels` to
+keep your [custom labels](#custom-labels) in the alerts that sum series, `scrapeAnnotations` for
 annotation-based scraping, plus the usual `resources`, `nodeSelector`, `tolerations`, `affinity`,
 `podAnnotations`, `imagePullSecrets`. Pods roll automatically on `helm upgrade` when the config or
 the protos change (a checksum annotation). A ConfigMap changed outside Helm, for example with

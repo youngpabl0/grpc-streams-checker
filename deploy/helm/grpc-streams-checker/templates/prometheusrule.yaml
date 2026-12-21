@@ -3,7 +3,21 @@
 files/grpc-streams-checker.rules.yml is the only copy of the alert rules (the
 docker-compose demo mounts the same file). It is inserted as is, so the alert
 texts keep their layout; additionalGroups are appended after the shipped groups.
+extraLabels are added after "dc" to every "by (stream, method, addr, dc" of
+the rules, so the alerts and recording rules that sum series keep them.
 */}}
+{{- $rules := .Files.Get "files/grpc-streams-checker.rules.yml" }}
+{{- with .Values.prometheusRule.extraLabels }}
+{{- range . }}
+{{- if or (not (regexMatch "^[a-zA-Z_][a-zA-Z0-9_]*$" .)) (hasPrefix "__" .) }}
+{{- fail (printf "prometheusRule.extraLabels: %q is not a label name" .) }}
+{{- end }}
+{{- if has . (list "stream" "method" "addr" "dc" "endpoint" "result" "code" "rule" "reason" "le" "job" "instance") }}
+{{- fail (printf "prometheusRule.extraLabels: %q is a label of the checker or of the scrape, not a custom label" .) }}
+{{- end }}
+{{- end }}
+{{- $rules = replace "by (stream, method, addr, dc" (printf "by (stream, method, addr, dc, %s" (join ", " .)) $rules }}
+{{- end }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -14,7 +28,7 @@ metadata:
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
-{{ .Files.Get "files/grpc-streams-checker.rules.yml" | indent 2 }}
+{{ $rules | indent 2 }}
 {{- with .Values.prometheusRule.additionalGroups }}
 {{ toYaml . | indent 4 }}
 {{- end }}

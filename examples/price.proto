@@ -31,6 +31,7 @@ message PriceTick {
   string symbol = 1;
   double price = 2;
   int64 ts = 3;
+  string server = 4; // host name of the server that sent the tick
 }
 
 message WatchRequest {

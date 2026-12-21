@@ -1048,3 +1048,55 @@ tests:
                 expires, then fail with "auth: the token expired". The checker log
                 line "auth token refresh failed" names the reason (an HTTP status,
                 a network error, a missing token in the answer).
+
+  # Custom labels ("labels" in the config): the alerts on single series keep
+  # them with no chart setting, so Alertmanager can route by team. "paged"
+  # of team "pricing" fails from the start; "dropped" of team "feeds"
+  # stops reporting at 5m. The alerts that sum series need
+  # prometheusRule.extraLabels: see grpc-streams-checker.rules.labels.test.yml.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_up{stream="paged", method="PriceStream", addr="x:1", dc="dev", team="pricing"}'
+        values: '0x20'
+      - series: 'grpc_stream_up{stream="dropped", method="PriceStream", addr="x:1", dc="dev", team="feeds"}'
+        values: '1x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GrpcStreamDown
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamDown
+              severity: critical
+              stream: paged
+              method: PriceStream
+              addr: x:1
+              dc: dev
+              team: pricing
+            exp_annotations:
+              summary: 'gRPC stream paged is not serving valid data'
+              description: >-
+                Stream paged on x:1 (dev) failed its last checks for 2 minutes:
+                no frames, fewer frames than required, a first frame or a gap
+                over the stream's limits, or payload validation failures. Check
+                grpc_stream_check_total{stream="paged"} by result for the exact
+                failure mode. With probesPerRun above 1 a check fails when any of
+                its probes fails; grpc_stream_probe_success_ratio{stream="paged"}
+                between 0 and 1 means some replicas behind the balancer answer
+                and some do not.
+      - eval_time: 12m
+        alertname: GrpcStreamSeriesAbsent
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamSeriesAbsent
+              severity: info
+              stream: dropped
+              method: PriceStream
+              addr: x:1
+              dc: dev
+              team: feeds
+            exp_annotations:
+              summary: 'gRPC stream series disappeared: dropped'
+              description: >-
+                Stream dropped (dev) reported 10 minutes ago and has no series
+                now; verify that a config rename or removal did not silently
+                drop it from monitoring.

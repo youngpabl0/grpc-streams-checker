@@ -39,3 +39,14 @@ test('chart README and Artifact Hub metadata name the app version', () => {
   const rootReadme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
   assert.ok(rootReadme.includes(`grpc-streams-checker --version ${chartVersion} `), 'README installs the current chart version');
 });
+
+test('every grouping of the alert rules by stream starts with the labels prometheusRule.extraLabels follows', () => {
+  // The chart adds extraLabels after "by (stream, method, addr, dc": a sum by
+  // stream written otherwise would drop the custom labels.
+  const rules = fs.readFileSync(path.join(CHART, 'files', 'grpc-streams-checker.rules.yml'), 'utf8');
+  const groupings = [...rules.matchAll(/\bby \(([^)]*)\)/g)].map((m) => m[1]).filter((labels) => /\bstream\b/.test(labels));
+  assert.ok(groupings.length > 0);
+  for (const labels of groupings) assert.match(labels, /^stream, method, addr, dc(, |$)/, labels);
+  const template = fs.readFileSync(path.join(CHART, 'templates', 'prometheusrule.yaml'), 'utf8');
+  assert.ok(template.includes('replace "by (stream, method, addr, dc"'), 'the template replaces that prefix');
+});

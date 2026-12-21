@@ -9,7 +9,7 @@ const dns = require('node:dns').promises;
 const grpc = require('@grpc/grpc-js');
 const protoLoader = require('@grpc/proto-loader');
 const { buildMetadata } = require('./auth');
-const { validateFrame, dig } = require('./validate');
+const { validateFrame, dig, infoValues } = require('./validate');
 const { LOADER_OPTS, resolveViaReflection } = require('./reflection');
 const { checkFreshness } = require('./freshness');
 const { serverStreamCall } = require('./grpcweb');
@@ -221,7 +221,9 @@ async function loadService(streamDef, ctx) {
  *   firstFrameMs: number, maxGapMs: number, frames: number,
  *   code: ?string, error: ?string, failedRule: ?string,
  *   dataAgeSeconds: ?number  (largest data age seen, only with streamDef.freshness),
- *   probes, probesOk, framesReceived: number  (only with probesPerRun above 1)
+ *   probes, probesOk, framesReceived: number  (only with probesPerRun above 1),
+ *   info: object  (only for a passed check of a stream with infoLabels: the
+ *                  label values from its last frame, infoValues())
  * }>}
  */
 function checkStream(streamDef, opts) {
@@ -303,6 +305,7 @@ function runStream(ServiceCtor, streamDef, ctx) {
     let frames = 0;
     let sent = 0;
     let dataAgeSeconds = null;
+    let lastFrame;
     let settled = false;
     let closed = false; // the call already has its final status
     let sendTimer;
@@ -346,9 +349,11 @@ function runStream(ServiceCtor, streamDef, ctx) {
         if (frozen !== undefined) {
           return fail('validation_failed', new Error(`field "${frozen}" kept the value ${firstValues.get(frozen)} in all ${frames} frames`), 'frozen');
         }
-        return finish({
+        const out = {
           result: 'ok', firstFrameMs, maxGapMs, frames, code: null, error: null, failedRule: null, dataAgeSeconds,
-        });
+        };
+        if (streamDef.infoLabels) out.info = infoValues(lastFrame, streamDef.infoLabels);
+        return finish(out);
       }
     };
 
@@ -370,6 +375,7 @@ function runStream(ServiceCtor, streamDef, ctx) {
         }
       }
       lastFrameNs = now;
+      lastFrame = frame;
 
       for (const p of changes) {
         const value = JSON.stringify(dig(frame, p));

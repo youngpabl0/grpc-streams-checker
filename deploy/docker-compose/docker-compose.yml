@@ -100,7 +100,9 @@ services:
   # three services, like a headless Kubernetes Service): two healthy, one
   # silent. pool_quotes has "perEndpoint": true and checks each address on
   # its own: two endpoint series pass, the silent one's fails with
-  # slow_first_frame and fires GrpcStreamDown for that endpoint alone.
+  # slow_first_frame and fires GrpcStreamDown for that endpoint alone. Its
+  # "infoLabels" put each replica's host name (the "server" field of every
+  # tick) into grpc_stream_last_frame_info, one series per endpoint.
   demo-pool-1:
     <<: *demo-server
     command: ["node", "examples/demo-server.js", "--jitter=300"]

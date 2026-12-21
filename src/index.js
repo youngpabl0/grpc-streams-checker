@@ -25,7 +25,26 @@ function onlyFilter() {
   return new Set(arg.slice('--only='.length).split(',').map((s) => s.trim()).filter(Boolean));
 }
 
-const labelsOf = (cfg, s) => ({ stream: s.name, method: s.method, addr: s.addr || cfg.addr, dc: cfg.dc });
+// The labels of a stream's series: the checker's own, then the stream's custom "labels".
+const labelsOf = (cfg, s) => ({
+  stream: s.name, method: s.method, addr: s.addr || cfg.addr, dc: cfg.dc, ...s.labels,
+});
+
+// The checker's own labels of a series (endpoint too, when set).
+const OWN_LABELS = ['stream', 'method', 'addr', 'dc', 'endpoint'];
+
+/**
+ * The labels of a series as fields of a log line or a webhook body: the
+ * checker's own at the top, the custom ones in `labels` (only when the stream
+ * has any), so they never clash with the other fields.
+ */
+function labelFields(labels) {
+  const fields = {};
+  const custom = {};
+  for (const [k, v] of Object.entries(labels)) (OWN_LABELS.includes(k) ? fields : custom)[k] = v;
+  if (Object.keys(custom).length) fields.labels = custom;
+  return fields;
+}
 
 // What a check of `s` (and its held subscription) gets from the config.
 const callOpts = (cfg, s) => ({
@@ -47,7 +66,7 @@ function report(cfg, labels, out, started) {
   // One line per completed check with the same fields every time (null when
   // not measured), documented in the README as the check record.
   const line = {
-    ...labels,
+    ...labelFields(labels),
     result: out.result,
     code: out.code ?? null,
     frames: out.frames,
@@ -134,6 +153,7 @@ async function checkOnce(cfg, s, live = () => true, endpoints = new Set()) {
  */
 function holdStream(cfg, s) {
   const labels = labelsOf(cfg, s);
+  const fields = labelFields(labels);
   const series = metrics.startHoldSeries(labels, s.expect);
   let resets = 0;
   let invalidRun = false;
@@ -143,25 +163,25 @@ function holdStream(cfg, s) {
       series.lastFrameMs = ev.time;
       if (ev.rule) {
         series.invalid[ev.rule] += 1;
-        if (!invalidRun) logger.warn({ ...labels, rule: ev.rule, error: ev.error }, 'held stream frame failed validation');
+        if (!invalidRun) logger.warn({ ...fields, rule: ev.rule, error: ev.error }, 'held stream frame failed validation');
       }
       invalidRun = Boolean(ev.rule);
     } else if (ev.type === 'delivering') {
       metrics.holdConsecutiveFailures.set(labels, 0);
-      logger.info({ ...labels, resets }, 'held stream delivering');
+      logger.info({ ...fields, resets }, 'held stream delivering');
     } else if (ev.type === 'reset') {
       resets += 1;
       metrics.recordHoldReset(labels, ev.reason, ev.ageSeconds);
       logger.warn({
-        ...labels, reason: ev.reason, code: ev.code, ageSeconds: Math.round(ev.ageSeconds * 10) / 10, frames: ev.frames, error: ev.error,
+        ...fields, reason: ev.reason, code: ev.code, ageSeconds: Math.round(ev.ageSeconds * 10) / 10, frames: ev.frames, error: ev.error,
       }, 'held stream reset');
     } else if (ev.type === 'retry') {
       metrics.holdConsecutiveFailures.set(labels, ev.failures);
       logger[ev.failures === 1 ? 'warn' : 'debug']({
-        ...labels, code: ev.code, error: ev.error, failures: ev.failures, retryInMs: ev.delayMs,
+        ...fields, code: ev.code, error: ev.error, failures: ev.failures, retryInMs: ev.delayMs,
       }, 'held stream got no frame, opening it again after a backoff');
     } else if (ev.type === 'unsupported') {
-      logger.error({ ...labels, error: ev.error }, 'stream cannot be held');
+      logger.error({ ...fields, error: ev.error }, 'stream cannot be held');
     }
   });
 }
@@ -223,7 +243,9 @@ function scheduleStreams(streams, defaultSeconds, check) {
  */
 function runStreams(cfg, only) {
   let current;
-  const key = (l) => JSON.stringify([l.stream, l.method, l.addr, l.dc]);
+  // A stream is kept over a reload when all its labels are; a changed value of
+  // a custom label replaces its series like a renamed stream's.
+  const key = (l) => JSON.stringify(l);
   const states = webhook.stateTracker();
   const holds = new Map(); // series key -> { sig, labels, stop }
   const endpoints = new Map(); // series key -> endpoints with series (perEndpoint streams)
@@ -257,7 +279,7 @@ function runStreams(cfg, only) {
     const change = states.update(key(labels), out.result);
     if (change && c.webhook) {
       webhook.notify(c.webhook, {
-        ...labels, ...change, result: out.result, code: out.code ?? null,
+        ...labelFields(labels), ...change, result: out.result, code: out.code ?? null,
         error: out.error ?? null, time: new Date().toISOString(),
       });
     }
@@ -270,6 +292,7 @@ function runStreams(cfg, only) {
     current = { cfg: c, streams, stop: scheduleStreams(streams, c.intervalSeconds, check(c)) };
     syncHolds(c, streams);
   };
+  metrics.useLabelNames(cfg.labelNames, cfg.infoLabelNames);
   schedule(cfg);
 
   const swap = async (configPath) => {
@@ -286,19 +309,32 @@ function runStreams(cfg, only) {
     const old = current;
     old.stop();
     checker.clearCaches();
+    // Another set of custom label names drops every per-stream series: the
+    // holds and the endpoint series then start anew like new streams.
+    const relabeled = metrics.useLabelNames(next.labelNames, next.infoLabelNames);
+    if (relabeled) {
+      for (const h of holds.values()) h.stop();
+      holds.clear();
+      endpoints.clear();
+    }
     schedule(next);
 
     // A stream that keeps its labels but turns perEndpoint on or off loses the
-    // series of the other kind; a removed one loses both.
+    // series of the other kind; a removed one loses both. One whose
+    // "infoLabels" changed loses its info series.
     const kept = new Map(current.streams.map((s) => [key(labelsOf(next, s)), s]));
     for (const s of old.streams) {
       const labels = labelsOf(old.cfg, s);
       const k = key(labels);
       const now = kept.get(k);
+      if (!now) states.drop(k);
+      if (relabeled) continue;
       if (!now) {
-        states.drop(k);
         await metrics.removeStream(labels);
-      } else if (!s.perEndpoint && now.perEndpoint) {
+      } else if (JSON.stringify(s.infoLabels) !== JSON.stringify(now.infoLabels)) {
+        metrics.removeInfoSeries(labels);
+      }
+      if (now && !s.perEndpoint && now.perEndpoint) {
         await metrics.removeCheckSeries(labels);
       }
       if (s.perEndpoint && !(now && now.perEndpoint)) {
@@ -365,6 +401,7 @@ function main() {
 
   if (process.argv.includes('--once')) {
     const streams = cfg.streams.filter((s) => !only || only.has(s.name));
+    metrics.useLabelNames(cfg.labelNames, cfg.infoLabelNames);
     auth.useTokenSource(cfg.auth)
       .then(() => Promise.all(streams.map((s) => checkOnce(cfg, s))))
       .then((results) => {

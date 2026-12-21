@@ -1,0 +1,166 @@
+# Copyright 2026 Daniil Romashov
+# SPDX-License-Identifier: Apache-2.0
+#
+# Unit tests for the alert rules as the chart renders them with
+# prometheusRule.extraLabels: a custom label of the streams ("team") must
+# reach the alerts and recording rules that sum series:
+#   helm template ci deploy/helm/grpc-streams-checker --set prometheusRule.enabled=true \
+#     --set 'prometheusRule.extraLabels={team}' \
+#     --show-only templates/prometheusrule.yaml | yq '.spec' > rendered.labels.rules.yml
+#   promtool test rules test/grpc-streams-checker.rules.labels.test.yml
+# The alerts on single series keep every label without extraLabels: see
+# grpc-streams-checker.rules.test.yml.
+
+rule_files:
+  - ../rendered.labels.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # First frame slow on a stream of team "pricing": the p90 sums by the
+  # stream's labels, team included.
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="slow", method="PriceStream", addr="x:1", dc="dev", team="pricing", le="2"}'
+        values: '0x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="slow", method="PriceStream", addr="x:1", dc="dev", team="pricing", le="5"}'
+        values: '0+2x20'
+      - series: 'grpc_stream_first_frame_duration_seconds_bucket{stream="slow", method="PriceStream", addr="x:1", dc="dev", team="pricing", le="+Inf"}'
+        values: '0+2x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: GrpcStreamFirstFrameSlow
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamFirstFrameSlow
+              severity: warning
+              stream: slow
+              method: PriceStream
+              addr: x:1
+              dc: dev
+              team: pricing
+            exp_annotations:
+              summary: 'gRPC stream slow first frame is slow (p90 4.7s)'
+              description: >-
+                The 90th percentile of time to first frame on slow (dev) over
+                the last 5 minutes has been above 2s for 5 minutes; a degrading
+                backend or upstream feed usually shows up here before the stream
+                stops entirely.
+
+  # Held subscription of a stream of team "feeds" reset every minute, and
+  # its frames invalid: both hold alerts sum by reason or rule and keep team.
+  - interval: 15s
+    input_series:
+      - series: 'grpc_stream_hold_resets_total{stream="stall", method="PriceStream", addr="x:1", dc="dev", team="feeds", reason="silence"}'
+        values: '0+0.25x120'
+      - series: 'grpc_stream_hold_invalid_frames_total{stream="stall", method="PriceStream", addr="x:1", dc="dev", team="feeds", rule="missing_field"}'
+        values: '0+4x120'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GrpcStreamHoldResetting
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamHoldResetting
+              severity: warning
+              stream: stall
+              method: PriceStream
+              addr: x:1
+              dc: dev
+              team: feeds
+            exp_annotations:
+              summary: 'gRPC stream stall: held subscription reset 5 times in 30m'
+              description: >-
+                The subscription the checker keeps open on stall (x:1, dev)
+                delivered frames and then went silent or was ended, again and
+                again over the last 30 minutes. Clients that stay subscribed
+                lose their data even when fresh streams pass every check. See
+                grpc_stream_hold_resets_total{stream="stall"} by reason (silence:
+                the stream stalls; error: a proxy or the server resets it; ended:
+                the server closes it) and grpc_stream_hold_duration_seconds:
+                streams cut at one fixed age, such as a proxy timeout, all land
+                in one bucket.
+      - eval_time: 10m
+        alertname: GrpcStreamHoldInvalidFrames
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamHoldInvalidFrames
+              severity: warning
+              stream: stall
+              method: PriceStream
+              addr: x:1
+              dc: dev
+              team: feeds
+            exp_annotations:
+              summary: 'gRPC stream stall: held subscription gets invalid frames'
+              description: >-
+                Frames on the subscription the checker keeps open on stall
+                (x:1, dev) have failed the stream's expect rules for 5 minutes.
+                Clients that stay subscribed get bad data even when fresh
+                streams pass every check. See
+                grpc_stream_hold_invalid_frames_total{stream="stall"} by rule and
+                the "held stream frame failed validation" log line.
+
+  # Error budget of a stream of team "pricing": the recording rules sum by
+  # its labels, so both burn-rate alerts carry team. "flappy" fails every
+  # other check (fast burn); "leaky" fails one check in 20 (slow burn).
+  - interval: 1m
+    input_series:
+      - series: 'grpc_stream_up{stream="flappy", method="PriceStream", addr="x:1", dc="dev", team="pricing"}'
+        values: '1x30'
+      - series: 'grpc_stream_check_total{stream="flappy", method="PriceStream", addr="x:1", dc="dev", team="pricing", result="ok"}'
+        values: '0+1x30'
+      - series: 'grpc_stream_check_total{stream="flappy", method="PriceStream", addr="x:1", dc="dev", team="pricing", result="timeout"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamErrorBudgetBurnFast
+              severity: critical
+              stream: flappy
+              method: PriceStream
+              addr: x:1
+              dc: dev
+              team: pricing
+            exp_annotations:
+              summary: 'gRPC stream flappy is burning its error budget fast (50% of checks failed)'
+              description: >-
+                50% of the checks of flappy on x:1 (dev) failed over the last
+                hour or the last 6 hours, 14.4 or 6 times the error budget, and
+                the failures go on. At this pace the 30-day budget is gone in
+                about 2 or 5 days. The stream passes some checks and fails
+                others: look at grpc_stream_check_total{stream="flappy"} by
+                result.
+    promql_expr_test:
+      - expr: stream:grpc_stream_check_failures:ratio_rate5m
+        eval_time: 15m
+        exp_samples:
+          - labels: 'stream:grpc_stream_check_failures:ratio_rate5m{stream="flappy", method="PriceStream", addr="x:1", dc="dev", team="pricing"}'
+            value: 0.5
+
+  - interval: 5m
+    input_series:
+      - series: 'grpc_stream_check_total{stream="leaky", method="PriceStream", addr="x:1", dc="dev", team="pricing", result="ok"}'
+        values: '0+19x48'
+      - series: 'grpc_stream_check_total{stream="leaky", method="PriceStream", addr="x:1", dc="dev", team="pricing", result="validation_failed"}'
+        values: '0+1x48'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: GrpcStreamErrorBudgetBurnSlow
+        exp_alerts:
+          - exp_labels:
+              alertname: GrpcStreamErrorBudgetBurnSlow
+              severity: warning
+              stream: leaky
+              method: PriceStream
+              addr: x:1
+              dc: dev
+              team: pricing
+            exp_annotations:
+              summary: 'gRPC stream leaky is spending its error budget (5% of checks failed)'
+              description: >-
+                5% of the checks of leaky on x:1 (dev) failed over the last day
+                or the last 3 days, 3 or 1 times the error budget, and the last
+                hours confirm it. The failures are too few or too spread out to
+                page, but the 30-day budget runs out if this goes on.

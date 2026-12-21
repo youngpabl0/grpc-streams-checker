@@ -157,6 +157,22 @@ test('healthy stream with minFrames=3 -> ok, measures first frame and gaps', asy
   assert.ok(out.maxGapMs > 0, 'inter-frame gap should be measured for frames > 1');
 });
 
+test('infoLabels: a passed check returns the values of its last frame, a failed one none', async () => {
+  const info = { symbol: 'symbol', ts: 'ts', missing: 'meta.node' };
+  const out = await checkStream(streamDef('OK', { infoLabels: info }), opts({ minFrames: 3 }));
+  assert.equal(out.result, 'ok');
+  assert.equal(out.info.symbol, 'OK');
+  assert.equal(out.info.missing, '');
+  assert.match(out.info.ts, /^\d{13}$/, 'int64 arrives as a string');
+  const silent = await checkStream(streamDef('SILENT', { infoLabels: info }), opts({ timeoutMs: 300 }));
+  assert.equal(silent.result, 'timeout');
+  assert.equal(silent.info, undefined);
+  const unary = await checkStream({ ...streamDef('UNARY'), method: 'GetPrice', infoLabels: info }, opts());
+  assert.equal(unary.result, 'ok');
+  assert.equal(unary.info.symbol, 'UNARY');
+  assert.equal((await checkStream(streamDef('OK'), opts())).info, undefined, 'no infoLabels, no info');
+});
+
 test('payload validation passes for valid frames', async () => {
   const out = await checkStream(
     streamDef('OK', { expect: { fields: ['symbol', 'price', 'ts'], match: { symbol: '/^OK$/' } } }),

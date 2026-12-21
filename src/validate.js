@@ -62,4 +62,30 @@ function dig(obj, dotted) {
   return dotted.split('.').reduce((node, key) => (node == null ? undefined : node[key]), obj);
 }
 
-module.exports = { validateFrame, dig };
+// Longest value of an info label; a longer one is cut to this many characters.
+const MAX_INFO_VALUE_LENGTH = 100;
+
+/**
+ * Values of the info labels of a stream from one frame: for each label of
+ * `infoLabels` ({ label: "dotted.path" }) the field's value as a string, cut
+ * to MAX_INFO_VALUE_LENGTH characters. A missing field gives "", bytes their
+ * base64, a message or a list its JSON.
+ *
+ * @param {object} frame decoded frame
+ * @param {object} infoLabels label name -> dotted path
+ * @return {object} label name -> value
+ */
+function infoValues(frame, infoLabels) {
+  return Object.fromEntries(Object.entries(infoLabels).map(([label, p]) => {
+    const v = dig(frame, p);
+    let text;
+    if (v == null) text = '';
+    else if (Buffer.isBuffer(v)) text = v.toString('base64');
+    else text = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    return [label, text.slice(0, MAX_INFO_VALUE_LENGTH)];
+  }));
+}
+
+module.exports = {
+  validateFrame, dig, infoValues, MAX_INFO_VALUE_LENGTH,
+};

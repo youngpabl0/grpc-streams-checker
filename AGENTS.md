@@ -28,7 +28,7 @@ node src/index.js --once
 
 Demo stack: `cd deploy/docker-compose && docker compose up --build`; stop with `docker compose down -v`. Alloy variant: add `-f docker-compose.yml -f docker-compose.alloy.yml` to both commands.
 
-Chart and alert rules, as CI runs them (CI takes `promtool` from the `prom/prometheus:v3.16.0` image; rendering needs `yq`; delete `rendered.rules.yml` afterwards, git does not ignore it):
+Chart and alert rules, as CI runs them (CI takes `promtool` from the `prom/prometheus:v3.16.0` image; rendering needs `yq`; delete `rendered.rules.yml` and `rendered.labels.rules.yml` afterwards, git does not ignore them):
 
 ```bash
 helm lint --strict deploy/helm/grpc-streams-checker
@@ -37,7 +37,11 @@ helm template ci deploy/helm/grpc-streams-checker \
 helm template ci deploy/helm/grpc-streams-checker --set prometheusRule.enabled=true \
   --show-only templates/prometheusrule.yaml | yq '.spec' > rendered.rules.yml
 promtool check rules rendered.rules.yml
-promtool test rules test/grpc-streams-checker.rules.test.yml
+helm template ci deploy/helm/grpc-streams-checker --set prometheusRule.enabled=true \
+  --set 'prometheusRule.extraLabels={team}' \
+  --show-only templates/prometheusrule.yaml | yq '.spec' > rendered.labels.rules.yml
+promtool check rules rendered.labels.rules.yml
+promtool test rules test/grpc-streams-checker.rules.test.yml test/grpc-streams-checker.rules.labels.test.yml
 ```
 
 The Alloy example, as CI checks it:
@@ -60,7 +64,7 @@ docker run --rm -v "$PWD":/w -w /w grafana/alloy:v1.23.0 validate deploy/alloy/c
 - Never cut validation or error handling: a bad config exits with code 2 and names the setting.
 - Non-trivial logic gets a test in `test/`.
 - Alert rules live only in `deploy/helm/grpc-streams-checker/files/grpc-streams-checker.rules.yml`. The chart and the compose demo load that file; nothing duplicates it.
-- A change to metrics or config updates the README (metrics table, configuration and environment overrides) and `CHANGELOG.md`. New per-stream metrics keep the label set `stream`, `method`, `addr`, `dc`; per-stream check metrics also take `endpoint` (set only for streams with `perEndpoint`), and alert rules that group or match by stream include it.
+- A change to metrics or config updates the README (metrics table, configuration and environment overrides) and `CHANGELOG.md`. New per-stream metrics keep the label set `stream`, `method`, `addr`, `dc`; per-stream check metrics also take `endpoint` (set only for streams with `perEndpoint`), and alert rules that group or match by stream include it. Every per-stream family gets the custom label names of the config (`useLabelNames()` in `src/metrics.js`): register a new one in `PER_STREAM_FAMILIES`. A `sum by` over streams in the rules starts with `by (stream, method, addr, dc`, which the chart extends with `prometheusRule.extraLabels`.
 - Flag a breaking change as breaking, in the commit message and in `CHANGELOG.md`.
 - New source files carry the SPDX header (`Apache-2.0`) like the existing ones.
 
