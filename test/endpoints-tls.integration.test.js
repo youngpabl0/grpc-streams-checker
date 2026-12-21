@@ -87,5 +87,6 @@ test('without the name, the same address fails: the certificate has no IP addres
   });
   assert.equal(out.result, 'error');
   assert.equal(out.code, 'UNAVAILABLE');
-  assert.match(out.error, /ERR_TLS_CERT_ALTNAME_INVALID/);
+  // Node 26 refuses an IP address as the TLS server name before the handshake.
+  assert.match(out.error, /ERR_TLS_CERT_ALTNAME_INVALID|TLS ServerName to an IP address/);
 });
