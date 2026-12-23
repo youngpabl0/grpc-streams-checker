@@ -69,11 +69,12 @@ function toEpochMs(value, unit) {
  * Check that one frame carries recent data.
  *
  * @param {object} frame decoded message
- * @param {{field: string, maxAgeSeconds: number, unit?: string}} rule
+ * @param {{field: string, maxAgeSeconds: number, maxFutureSeconds?: number, unit?: string}} rule
  * @param {number} [nowMs] current time (injectable for tests)
  * @return {{ok: boolean, ageSeconds: ?number, result: ?string, rule: ?string, detail: ?string}}
  *   result is "stale" for old data, "validation_failed" (rule "invalid_timestamp")
- *   when the field is missing or not a timestamp.
+ *   when the field is missing or not a timestamp, or with `maxFutureSeconds`
+ *   when the timestamp is further than that ahead of now.
  */
 function checkFreshness(frame, rule, nowMs = Date.now()) {
   const raw = dig(frame, rule.field);
@@ -88,6 +89,15 @@ function checkFreshness(frame, rule, nowMs = Date.now()) {
     };
   }
   const ageSeconds = (nowMs - ts) / 1000;
+  if (rule.maxFutureSeconds !== undefined && -ageSeconds > rule.maxFutureSeconds) {
+    return {
+      ok: false,
+      ageSeconds,
+      result: 'validation_failed',
+      rule: 'invalid_timestamp',
+      detail: `data in "${rule.field}" is ${(-ageSeconds).toFixed(1)}s in the future, limit ${rule.maxFutureSeconds}s`,
+    };
+  }
   if (ageSeconds > rule.maxAgeSeconds) {
     return {
       ok: false,

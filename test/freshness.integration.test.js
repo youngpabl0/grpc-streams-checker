@@ -21,9 +21,10 @@ const PROTO = path.join(FIXTURES, 'clock.proto');
 const packageDef = protoLoader.loadSync(PROTO, { ...LOADER_OPTS, includeDirs: [FIXTURES] });
 const clock = grpc.loadPackageDefinition(packageDef);
 
-// request.mode: "fresh" stamps frames with now, "stale" with five minutes ago
+// request.mode: "fresh" stamps frames with now, "stale" with five minutes ago,
+// "future" with two minutes ahead
 function ticks(call) {
-  const lagMs = call.request.mode === 'stale' ? 300000 : 0;
+  const lagMs = { stale: 300000, future: -120000 }[call.request.mode] ?? 0;
   const timer = setInterval(() => {
     const t = Date.now() - lagMs;
     call.write({
@@ -52,14 +53,14 @@ before(async () => {
 
 after(() => server.forceShutdown());
 
-const def = (mode, field) => ({
+const def = (mode, field, extra = {}) => ({
   name: `clock_${field}`,
   proto: PROTO,
   package: 'test.v1',
   service: 'ClockService',
   method: 'Ticks',
   request: { mode },
-  freshness: { field, maxAgeSeconds: 30 },
+  freshness: { field, maxAgeSeconds: 30, ...extra },
 });
 
 const opts = { addr: null, tls: false, timeoutMs: 1500, minFrames: 2, includeDirs: [FIXTURES] };
@@ -75,5 +76,19 @@ for (const field of ['at', 'iso', 'epoch_ms', 'epoch_s']) {
     const out = await checkStream(def('stale', field), { ...opts, addr });
     assert.equal(out.result, 'stale');
     assert.ok(out.dataAgeSeconds > 290 && out.dataAgeSeconds < 320, `dataAgeSeconds=${out.dataAgeSeconds}`);
+  });
+}
+
+for (const field of ['at', 'iso', 'epoch_ms', 'epoch_s']) {
+  test(`two minutes ahead "${field}": passes without maxFutureSeconds, fails beyond it`, async () => {
+    const unbounded = await checkStream(def('future', field), { ...opts, addr });
+    assert.equal(unbounded.result, 'ok', unbounded.error);
+    assert.ok(unbounded.dataAgeSeconds < -110, `dataAgeSeconds=${unbounded.dataAgeSeconds}`);
+    const bounded = await checkStream(def('future', field, { maxFutureSeconds: 60 }), { ...opts, addr });
+    assert.equal(bounded.result, 'validation_failed');
+    assert.equal(bounded.failedRule, 'invalid_timestamp');
+    assert.match(bounded.error, new RegExp(`^data in "${field}" is 1[12]\\d\\.\\ds in the future, limit 60s$`));
+    const fresh = await checkStream(def('fresh', field, { maxFutureSeconds: 60 }), { ...opts, addr });
+    assert.equal(fresh.result, 'ok', fresh.error);
   });
 }

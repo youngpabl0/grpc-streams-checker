@@ -82,3 +82,26 @@ test('checkFreshness: a timestamp slightly in the future (clock skew) is fresh',
   assert.equal(out.ok, true);
   assert.equal(out.ageSeconds, -1.5);
 });
+
+test('checkFreshness: without maxFutureSeconds a timestamp of any size in the future passes', () => {
+  for (const aheadMs of [60000, 86400000 * 365]) {
+    const out = checkFreshness({ ts: NOW + aheadMs }, { field: 'ts', maxAgeSeconds: 10 }, NOW);
+    assert.equal(out.ok, true);
+    assert.equal(out.ageSeconds, -aheadMs / 1000);
+  }
+});
+
+test('checkFreshness: maxFutureSeconds fails a timestamp further ahead with validation_failed / invalid_timestamp', () => {
+  const rule = { field: 'ts', maxAgeSeconds: 10, maxFutureSeconds: 5 };
+  const ahead = checkFreshness({ ts: NOW + 60000 }, rule, NOW);
+  assert.equal(ahead.ok, false);
+  assert.equal(ahead.result, 'validation_failed');
+  assert.equal(ahead.rule, 'invalid_timestamp');
+  assert.equal(ahead.ageSeconds, -60);
+  assert.equal(ahead.detail, 'data in "ts" is 60.0s in the future, limit 5s');
+  assert.equal(checkFreshness({ ts: NOW + 5000 }, rule, NOW).ok, true, 'at the bound: passes');
+  assert.equal(checkFreshness({ ts: NOW - 2000 }, rule, NOW).ok, true, 'the past is the job of maxAgeSeconds');
+  assert.equal(checkFreshness({ ts: NOW - 60000 }, rule, NOW).result, 'stale');
+  const none = checkFreshness({ ts: NOW + 1 }, { ...rule, maxFutureSeconds: 0 }, NOW);
+  assert.equal(none.rule, 'invalid_timestamp', 'maxFutureSeconds 0: no timestamp after now');
+});

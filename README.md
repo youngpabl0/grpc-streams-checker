@@ -220,6 +220,7 @@ the variable at the top).
       "freshness": {                       // optional: data must be recent
         "field": "ts",                     // dotted path to the frame's timestamp
         "maxAgeSeconds": 10                // older than this -> result: stale
+        // "maxFutureSeconds": 5           // further ahead -> validation_failed (invalid_timestamp)
         // "unit": "ms"                    // only for epoch numbers; guessed if omitted
       }
     }
@@ -905,13 +906,18 @@ the checker's clock:
 - A frame older than `maxAgeSeconds` ends the check with `result="stale"` (and `grpc_stream_up` 0).
 - A missing or unparsable timestamp ends it with `result="validation_failed"` and
   `rule="invalid_timestamp"`.
+- `maxFutureSeconds` (optional, 0 or more) bounds timestamps ahead of the checker's clock: a frame
+  stamped further in the future ends the check with `result="validation_failed"` and
+  `rule="invalid_timestamp"` (error `data in "ts" is 60.0s in the future, limit 5s`). Without it a
+  timestamp of any size in the future passes, so a producer whose clock runs ahead, or a field in
+  milliseconds read as seconds, is never caught.
 - `grpc_stream_data_age_seconds` reports the largest data age seen in the last check, so you can
   graph how far behind a stream is even while it is still under the limit. A check that measures no
   data age (no frame, or a frame that failed `expect` first) removes the series until the next
   check that measures one.
 - The age is measured against the checker's clock: keep NTP running on both sides and leave a few
-  seconds of slack in `maxAgeSeconds`. A timestamp slightly in the future gives a negative age and
-  passes.
+  seconds of slack in `maxAgeSeconds`. A timestamp in the future gives a negative age and passes
+  unless `maxFutureSeconds` is set; leave a few seconds of slack there too.
 
 Try it: `node examples/demo-server.js --stale` keeps sending one cached tick stamped a minute before
 the server started; the `price_stream` in `streams.example.json` has a 10-second freshness rule and
@@ -948,12 +954,15 @@ Four optional per-stream settings turn what a check measures into pass or fail, 
 - `expectedGapMs`: the normal time between two frames of the stream. It sets what the stream does
   not set itself: `maxGapMs` = 1.5 x `expectedGapMs`, `maxFirstFrameMs` = the global
   `firstFrameTimeoutMs`, `timeoutMs` = `maxFirstFrameMs` + (`minFrames` - 1) x `maxGapMs` + 1000.
-  Values set on the stream win. It needs `minFrames` of 2 or more.
+  Values set on the stream win. It needs `minFrames` of 2 or more. `expectedGapMs` alone does not
+  bound the first frame below `firstFrameTimeoutMs` (5000 ms by default): set `maxFirstFrameMs` too
+  if a first frame slower than normal but under that limit matters.
 - `expect.changes`: each listed field (dotted path) must take at least two different values among
   the frames of one check, else `result="validation_failed"` with `rule="frozen"`. Use it for
   sequence numbers, timestamps and other fields that change with every frame: a field that may
   legitimately stay the same for the length of a check (a price in a quiet market) raises a false
-  alarm.
+  alarm. It asks for one change within the check, not for a change between every two consecutive
+  frames: frames sent twice each (1, 1, 2, 2) pass.
 - `expect.range`: each listed field must be a number within `min` and `max` (either may be left
   out), else `result="validation_failed"` with `rule="out_of_range"`; a value that is not a number
   fails too. int64 fields, which arrive as strings, are compared as numbers.
@@ -1236,8 +1245,14 @@ The two kinds of alerts answer different questions:
   checks are spending the error budget of an SLO, even when no single failure lasts long enough for
   a threshold alert, for example a stream that passes one check and fails the next.
 
-`GrpcStreamDown` (`grpc_stream_up == 0` for 2 minutes) fires after at least 5 failed checks in a row
-at the default 30-second interval, 6 when the first failure falls between two rule evaluations.
+`GrpcStreamDown` (`last_over_time(grpc_stream_up[2m]) == 0` for 2 minutes) fires after at least 5
+failed checks in a row at the default 30-second interval, 6 when the first failure falls between two
+rule evaluations. The last value of the past 2 minutes carries the state through a short gap in the
+series: a restarted checker publishes `grpc_stream_up` only when its first check ends, and a failed
+scrape marks every series stale, so with the plain `grpc_stream_up == 0` a firing alert resolved and
+started its 2 minutes again. After a stop of the checker it keeps firing for 2 minutes, until
+`GrpcStreamsCheckerDead` takes over. `GrpcStreamSeriesAbsent` counts a series as there while it
+had a sample in the past 2 minutes, so a restart does not fire it either.
 Per-stream limits in the config ([`maxFirstFrameMs`, `maxGapMs`](#timing-and-content-assertions))
 fail the check itself, as soon as the limit runs out, so `GrpcStreamDown` and the error budget
 alerts react to a slow first frame or a gap on that stream; `GrpcStreamFirstFrameSlow` and `GrpcStreamStuttering` keep one global
@@ -1294,7 +1309,13 @@ backoff (1, 2, 4 s) reaches 3 within seconds. The periodic check of the same str
 `GrpcStreamCleanupFailing` (warning) watches [scenario checks](#scenario-checks) with a `cleanup`:
 `increase(grpc_stream_cleanup_total{result="error"}[10m]) > 0`, so it fires at the first rule
 evaluation after a failed cleanup and resolves 10 minutes after the last one. A failed cleanup
-does not fail the check, so this alert is where an object left on the server shows.
+does not fail the check, so this alert is where an object left on the server shows. The counters
+start at 0, but the first check of a new checker often ends before the first scrape, and
+`increase()` sees no change in a counter first seen at 1. So this alert and
+`GrpcStreamPayloadInvalid` also fire on a count above 0 while the checker started less than 10
+minutes ago (`process_start_time_seconds` of the same `job` and `instance`), when every count is
+inside the window; a checker that runs longer, first scraped by a new Prometheus with older
+counts, does not fire them.
 
 `GrpcStreamsCheckerAuthTokenRefreshFailing` (warning) watches the
 [token source](#short-lived-tokens): fetches failed in the last 10 minutes and none succeeded, for
@@ -1357,18 +1378,21 @@ The shares do not depend on the check interval, but the counts do: a stream with
 5 minutes, already page.
 
 To avoid a double page, `GrpcStreamErrorBudgetBurnFast` stays quiet while the stream's last check
-failed (`grpc_stream_up == 0`): a stream that is down pages through `GrpcStreamDown`. After a long
-outage ends, the fast burn alert can still fire while the 5m or 30m window holds the last failures
-(up to 30 minutes); if that is a second page for you, inhibit it in Alertmanager while
-`GrpcStreamDown` fires for the same `stream`, or route it by `alertname`.
+failed (`last_over_time(grpc_stream_up[30m]) == 0`): a stream that is down pages through
+`GrpcStreamDown`. After a long outage ends, the fast burn alert can still fire while the 5m or 30m
+window holds the last failures (up to 30 minutes); if that is a second page for you, inhibit it in
+Alertmanager while `GrpcStreamDown` fires for the same `stream`, or route it by `alertname`.
 
-A restart of the checker during an outage changes nothing while the stream is down: the fast burn
-alert stays quiet as long as `grpc_stream_up == 0`. With no history in Prometheus (a new checker),
-its windows hold only the checks since the start, so a short outage right after the start weighs
-more: 6 failed checks at a 30-second interval, then passes, page within minutes of the recovery
-and until the failures leave the 30m window, about 30 minutes after they began, where a day of passed checks before would
-have kept the 6h share at 0.8%. Silence the burn-rate alerts for the first hour of a new checker if
-that matters to you.
+A restart of the checker during an outage changes nothing while the stream is down: until its first
+check ends, the new checker has no `grpc_stream_up`, and the last value seen, 0, keeps the fast burn
+alert quiet. The same holds after a stop of the checker for the 30 minutes in which the 5m and 30m
+windows still hold its failed checks. (Before 2.15.0 the alert tested the current sample only and
+fired for one evaluation, a few seconds after the stop, in both cases.) With no history in
+Prometheus (a new checker), its windows hold only the checks since the start, so a short outage
+right after the start weighs more: 6 failed checks at a 30-second interval, then passes, page within
+minutes of the recovery and until the failures leave the 30m window, about 30 minutes after they
+began, where a day of passed checks before would have kept the 6h share at 0.8%. Silence the
+burn-rate alerts for the first hour of a new checker if that matters to you.
 
 ### Streams checked less often
 
@@ -1441,7 +1465,7 @@ helm install streams-checker deploy/helm/grpc-streams-checker \
 
 Every release publishes the image `ghcr.io/youngpabl0/grpc-streams-checker` (linux/amd64, linux/arm64)
 and the chart as an OCI artifact; the chart defaults to the image of its `appVersion`:
-`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.16.0 -f my-values.yaml`.
+`helm install streams-checker oci://ghcr.io/youngpabl0/charts/grpc-streams-checker --version 0.17.0 -f my-values.yaml`.
 
 To apply plain manifests with kubectl instead of a Helm release:
 `helm template streams-checker deploy/helm/grpc-streams-checker -f my-values.yaml | kubectl apply -f -`.

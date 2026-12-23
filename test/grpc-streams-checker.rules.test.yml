@@ -1137,3 +1137,223 @@ tests:
                 Stream dropped (dev) reported 10 minutes ago and has no series
                 now; verify that a config rename or removal did not silently
                 drop it from monitoring.
+
+  # A restart of the checker during an outage, scraped every 10s. "restarted"
+  # (and its perEndpoint twin) fails every check. At 19m50s the scrape finds
+  # no checker, at 20m00s the new checker serves its counters at 0 but no
+  # grpc_stream_up yet (its first check has not ended), at 20m10s up is
+  # still missing: 30 seconds without a sample of grpc_stream_up, around
+  # the evaluation at 20m, while the failure windows stay at 1. The fast burn
+  # alert stays quiet (it used to fire here, for one evaluation), and
+  # GrpcStreamDown keeps firing instead of resolving and waiting 2 more
+  # minutes. "stopped" loses its checker at 19m50s for good: the windows still
+  # hold its failed checks for 30 minutes, the fast burn alert stays quiet
+  # all that time, GrpcStreamDown fires on until 2 minutes after the last
+  # sample, and GrpcStreamSeriesAbsent then reports the series gone.
+  - interval: 10s
+    input_series:
+      - series: 'grpc_stream_up{stream="restarted", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '0x118 stale stale stale 0x118'
+      - series: 'grpc_stream_check_total{stream="restarted", method="PriceStream", addr="x:1", dc="dev", result="ok"}'
+        values: '0x118 stale 0x119'
+      - series: 'grpc_stream_check_total{stream="restarted", method="PriceStream", addr="x:1", dc="dev", result="timeout"}'
+        values: '0+1x118 stale 0 1+1x118'
+      - series: 'grpc_stream_up{stream="restarted", method="PriceStream", addr="x:1", dc="dev", endpoint="10.0.3.1:1"}'
+        values: '0x118 stale stale stale 0x118'
+      - series: 'grpc_stream_check_total{stream="restarted", method="PriceStream", addr="x:1", dc="dev", endpoint="10.0.3.1:1", result="ok"}'
+        values: '0x118 stale 0x119'
+      - series: 'grpc_stream_check_total{stream="restarted", method="PriceStream", addr="x:1", dc="dev", endpoint="10.0.3.1:1", result="timeout"}'
+        values: '0+1x118 stale 0 1+1x118'
+      - series: 'grpc_stream_up{stream="stopped", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '0x118 stale'
+      - series: 'grpc_stream_check_total{stream="stopped", method="PriceStream", addr="x:1", dc="dev", result="ok"}'
+        values: '0x118 stale'
+      - series: 'grpc_stream_check_total{stream="stopped", method="PriceStream", addr="x:1", dc="dev", result="timeout"}'
+        values: '0+1x118 stale'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 49m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: GrpcStreamSeriesAbsent
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: GrpcStreamDown
+        exp_alerts:
+          - exp_labels: { alertname: GrpcStreamDown, severity: critical, stream: restarted, method: PriceStream, addr: x:1, dc: dev }
+            exp_annotations:
+              summary: 'gRPC stream restarted is not serving valid data'
+              description: >-
+                Stream restarted on x:1 (dev) failed its last checks for 2
+                minutes: no frames, fewer frames than required, a first frame or a
+                gap over the stream's limits, or payload validation failures.
+                Check grpc_stream_check_total{stream="restarted"} by result for the
+                exact failure mode. With probesPerRun above 1 a check fails when
+                any of its probes fails;
+                grpc_stream_probe_success_ratio{stream="restarted"} between 0 and 1
+                means some replicas behind the balancer answer and some do not.
+          - exp_labels: { alertname: GrpcStreamDown, severity: critical, stream: restarted, method: PriceStream, addr: x:1, dc: dev, endpoint: 10.0.3.1:1 }
+            exp_annotations:
+              summary: 'gRPC stream restarted at 10.0.3.1:1 is not serving valid data'
+              description: >-
+                Stream restarted on x:1 (endpoint 10.0.3.1:1) (dev) failed its last checks for 2
+                minutes: no frames, fewer frames than required, a first frame or a
+                gap over the stream's limits, or payload validation failures.
+                Check grpc_stream_check_total{stream="restarted"} by result for the
+                exact failure mode. With probesPerRun above 1 a check fails when
+                any of its probes fails;
+                grpc_stream_probe_success_ratio{stream="restarted"} between 0 and 1
+                means some replicas behind the balancer answer and some do not.
+          - exp_labels: { alertname: GrpcStreamDown, severity: critical, stream: stopped, method: PriceStream, addr: x:1, dc: dev }
+            exp_annotations:
+              summary: 'gRPC stream stopped is not serving valid data'
+              description: >-
+                Stream stopped on x:1 (dev) failed its last checks for 2
+                minutes: no frames, fewer frames than required, a first frame or a
+                gap over the stream's limits, or payload validation failures.
+                Check grpc_stream_check_total{stream="stopped"} by result for the
+                exact failure mode. With probesPerRun above 1 a check fails when
+                any of its probes fails;
+                grpc_stream_probe_success_ratio{stream="stopped"} between 0 and 1
+                means some replicas behind the balancer answer and some do not.
+      - eval_time: 23m
+        alertname: GrpcStreamDown
+        exp_alerts:
+          - exp_labels: { alertname: GrpcStreamDown, severity: critical, stream: restarted, method: PriceStream, addr: x:1, dc: dev }
+            exp_annotations:
+              summary: 'gRPC stream restarted is not serving valid data'
+              description: >-
+                Stream restarted on x:1 (dev) failed its last checks for 2
+                minutes: no frames, fewer frames than required, a first frame or a
+                gap over the stream's limits, or payload validation failures.
+                Check grpc_stream_check_total{stream="restarted"} by result for the
+                exact failure mode. With probesPerRun above 1 a check fails when
+                any of its probes fails;
+                grpc_stream_probe_success_ratio{stream="restarted"} between 0 and 1
+                means some replicas behind the balancer answer and some do not.
+          - exp_labels: { alertname: GrpcStreamDown, severity: critical, stream: restarted, method: PriceStream, addr: x:1, dc: dev, endpoint: 10.0.3.1:1 }
+            exp_annotations:
+              summary: 'gRPC stream restarted at 10.0.3.1:1 is not serving valid data'
+              description: >-
+                Stream restarted on x:1 (endpoint 10.0.3.1:1) (dev) failed its last checks for 2
+                minutes: no frames, fewer frames than required, a first frame or a
+                gap over the stream's limits, or payload validation failures.
+                Check grpc_stream_check_total{stream="restarted"} by result for the
+                exact failure mode. With probesPerRun above 1 a check fails when
+                any of its probes fails;
+                grpc_stream_probe_success_ratio{stream="restarted"} between 0 and 1
+                means some replicas behind the balancer answer and some do not.
+      - eval_time: 23m
+        alertname: GrpcStreamSeriesAbsent
+        exp_alerts:
+          - exp_labels: { alertname: GrpcStreamSeriesAbsent, severity: info, stream: stopped, method: PriceStream, addr: x:1, dc: dev }
+            exp_annotations:
+              summary: 'gRPC stream series disappeared: stopped'
+              description: >-
+                Stream stopped (dev) reported 10 minutes ago and has no series
+                now; verify that a config rename or removal did not silently
+                drop it from monitoring.
+
+  # What the fast burn alert is for, after an outage: "relapse" fails every
+  # check for 20 minutes (GrpcStreamDown covers it), then answers again but
+  # fails every third check (scraped every 30s). Its last check passed, so
+  # the alert pages, although the last 30 minutes of grpc_stream_up still
+  # hold zeros: the suppression looks at the last value only.
+  - interval: 30s
+    input_series:
+      - series: 'grpc_stream_up{stream="relapse", method="PriceStream", addr="x:1", dc="dev"}'
+        values: '0x39 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0'
+      - series: 'grpc_stream_check_total{stream="relapse", method="PriceStream", addr="x:1", dc="dev", result="ok"}'
+        values: '0x39 1 2 2 3 4 4 5 6 6 7 8 8 9 10 10 11 12 12 13 14 14 15 16 16 17 18 18 19 20 20 21 22 22 23 24 24 25 26 26'
+      - series: 'grpc_stream_check_total{stream="relapse", method="PriceStream", addr="x:1", dc="dev", result="timeout"}'
+        values: '1+1x39 40 40 41 41 41 42 42 42 43 43 43 44 44 44 45 45 45 46 46 46 47 47 47 48 48 48 49 49 49 50 50 50 51 51 51 52 52 52 53'
+    alert_rule_test:
+      - eval_time: 31m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts:
+          - exp_labels: { alertname: GrpcStreamErrorBudgetBurnFast, severity: critical, stream: relapse, method: PriceStream, addr: x:1, dc: dev }
+            exp_annotations:
+              summary: 'gRPC stream relapse is burning its error budget fast (74.35% of checks failed)'
+              description: >-
+                74.35% of the checks of relapse on x:1 (dev) failed over the last
+                hour or the last 6 hours, 14.4 or 6 times the error budget, and
+                the failures go on. At this pace the 30-day budget is gone in
+                about 2 or 5 days. The stream passes some checks and fails
+                others: look at grpc_stream_check_total{stream="relapse"} by
+                result.
+
+  # Counters first seen above 0. Checker "new:4777" starts at 5m and its first
+  # check, with a failed cleanup and an invalid frame, ends before the first
+  # scrape: both counters are first seen at 1, so increase() sees no change.
+  # The checker started less than 10 minutes ago, so every count is inside
+  # the window: both alerts fire at once and resolve 10 minutes after the
+  # start. Checker "old:4777" has run since 0 and is first scraped at 20m
+  # (a new Prometheus) with older counts of 2: nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'process_start_time_seconds{job="checker", instance="new:4777"}'
+        values: '_x5 300x20'
+      - series: 'grpc_stream_cleanup_total{job="checker", instance="new:4777", stream="born", method="WatchAlerts", addr="x:1", dc="dev", result="error"}'
+        values: '_x5 1x20'
+      - series: 'grpc_stream_validation_fail_total{job="checker", instance="new:4777", stream="born", method="PriceStream", addr="x:1", dc="dev", rule="mismatch"}'
+        values: '_x5 1x20'
+      - series: 'process_start_time_seconds{job="checker", instance="old:4777"}'
+        values: '_x20 0x10'
+      - series: 'grpc_stream_cleanup_total{job="checker", instance="old:4777", stream="known", method="WatchAlerts", addr="x:1", dc="dev", result="error"}'
+        values: '_x20 2x10'
+      - series: 'grpc_stream_validation_fail_total{job="checker", instance="old:4777", stream="known", method="PriceStream", addr="x:1", dc="dev", rule="mismatch"}'
+        values: '_x20 2x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GrpcStreamCleanupFailing
+        exp_alerts:
+          - exp_labels: { alertname: GrpcStreamCleanupFailing, severity: warning, job: checker, instance: new:4777, stream: born, method: WatchAlerts, addr: x:1, dc: dev, result: error }
+            exp_annotations:
+              summary: 'Cleanup after the checks of gRPC stream born is failing'
+              description: >-
+                The cleanup call after a check of born on x:1 (dev) failed in
+                the last 10 minutes, so objects made by its trigger may be left
+                on the server. The checker log line "cleanup call failed" names
+                the gRPC status of each failure.
+      - eval_time: 14m
+        alertname: GrpcStreamCleanupFailing
+        exp_alerts:
+          - exp_labels: { alertname: GrpcStreamCleanupFailing, severity: warning, job: checker, instance: new:4777, stream: born, method: WatchAlerts, addr: x:1, dc: dev, result: error }
+            exp_annotations:
+              summary: 'Cleanup after the checks of gRPC stream born is failing'
+              description: >-
+                The cleanup call after a check of born on x:1 (dev) failed in
+                the last 10 minutes, so objects made by its trigger may be left
+                on the server. The checker log line "cleanup call failed" names
+                the gRPC status of each failure.
+      - eval_time: 15m
+        alertname: GrpcStreamCleanupFailing
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: GrpcStreamCleanupFailing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: GrpcStreamPayloadInvalid
+        exp_alerts:
+          - exp_labels: { alertname: GrpcStreamPayloadInvalid, severity: critical, job: checker, instance: new:4777, stream: born, method: PriceStream, addr: x:1, dc: dev, rule: mismatch }
+            exp_annotations:
+              summary: 'gRPC stream born is emitting invalid payloads (mismatch)'
+              description: >-
+                Frames on born (dev) failed payload validation (mismatch) in the
+                last 10 minutes. The stream is up but the data is wrong;
+                correlate with recent deploys.
+      - eval_time: 15m
+        alertname: GrpcStreamPayloadInvalid
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: GrpcStreamPayloadInvalid
+        exp_alerts: []

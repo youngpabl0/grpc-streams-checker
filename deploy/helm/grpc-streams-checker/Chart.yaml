@@ -4,8 +4,8 @@ apiVersion: v2
 name: grpc-streams-checker
 description: Synthetic monitoring for gRPC streams, with Prometheus metrics and ready-made alert rules.
 type: application
-version: 0.16.0
-appVersion: "2.14.0"
+version: 0.17.0
+appVersion: "2.15.0"
 home: https://github.com/youngpabl0/grpc-streams-checker
 sources:
   - https://github.com/youngpabl0/grpc-streams-checker
@@ -27,15 +27,19 @@ annotations:
     - name: Source
       url: https://github.com/youngpabl0/grpc-streams-checker
     - name: Configuration
-      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.14.0/README.md#configuration
+      url: https://github.com/youngpabl0/grpc-streams-checker/blob/v2.15.0/README.md#configuration
   artifacthub.io/changes: |
+    - kind: fixed
+      description: GrpcStreamErrorBudgetBurnFast no longer fires when the checker restarts or stops during an outage; GrpcStreamDown no longer resolves and starts its 2 minutes again on a restart; GrpcStreamSeriesAbsent no longer fires on a restart
+    - kind: fixed
+      description: GrpcStreamCleanupFailing and GrpcStreamPayloadInvalid fire on a failure counted before the first scrape of a checker started less than 10 minutes ago
     - kind: added
-      description: Time placeholders in the trigger and cleanup requests of scenario checks, ${NOW_SECONDS}, ${NOW_MS} and ${NOW_RFC3339} with an optional signed offset in seconds (${NOW_SECONDS+180}), filled at every call
+      description: freshness.maxFutureSeconds, an optional bound on frame timestamps ahead of the checker's clock (validation_failed, rule invalid_timestamp)
     - kind: changed
-      description: Runs application version 2.14.0
+      description: Runs application version 2.15.0
   artifacthub.io/images: |
     - name: grpc-streams-checker
-      image: ghcr.io/youngpabl0/grpc-streams-checker:2.14.0
+      image: ghcr.io/youngpabl0/grpc-streams-checker:2.15.0
       platforms:
         - linux/amd64
         - linux/arm64

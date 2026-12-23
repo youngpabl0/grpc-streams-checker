@@ -5,6 +5,69 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.15.0] - 2026-12-23
+
+### Fixed
+- `GrpcStreamErrorBudgetBurnFast` (critical) fired when the checker was
+  restarted or stopped during an outage. Measured with Prometheus scraping
+  and evaluating every 5 seconds and a silent stream checked every 30
+  seconds: once `GrpcStreamDown` fired, a restart of the checker fired the
+  fast burn alert for one evaluation, 3 to 10 seconds after the stop, in
+  every run, and a stop without a restart fired it about 4 seconds after
+  the stop and kept it firing while the windows held the failed checks,
+  up to 30 minutes. The alert is meant to stay quiet while the stream is down, but a
+  restarted checker publishes `grpc_stream_up` only when its first check
+  ends, and Prometheus marks the old series stale at its first scrape of
+  the new process, so for about 10 seconds `unless ... grpc_stream_up == 0`
+  had nothing to match while the failure ratios were still 1. The alert
+  now stays quiet while the last value of `grpc_stream_up` in the past 30
+  minutes (the longest short window of the alert) is 0. A stream that
+  answers again and keeps failing a share of its checks pages as before.
+- `GrpcStreamDown` resolved on the same restart and went back to pending
+  for 2 more minutes (measured: resolved within 12 seconds of the stop). It
+  now takes the last value of `grpc_stream_up` in the past 2 minutes, so a
+  restart or a failed scrape does not end it; after a stop of the checker
+  it fires on for those 2 minutes, until `GrpcStreamsCheckerDead` takes
+  over.
+- `GrpcStreamSeriesAbsent` (info) fired on a restart of the checker: the
+  series had no current sample. A series now counts as there while it had
+  a sample in the past 2 minutes.
+- `GrpcStreamCleanupFailing` and `GrpcStreamPayloadInvalid` missed a
+  failure that came before the first scrape of a new checker: the counter
+  was first seen at 1, and `increase()` saw no change, so the alert needed
+  a second failure. They now also fire on a count above 0 while
+  `process_start_time_seconds` of the same `job` and `instance` says the
+  checker started less than 10 minutes ago.
+- Users who copied `grpc-streams-checker.rules.yml` into their own
+  Prometheus must take the new file; the Helm chart and the demo stack
+  load it as shipped.
+
+### Added
+- `freshness.maxFutureSeconds`: an optional bound on frame timestamps
+  ahead of the checker's clock. A frame stamped further in the future ends
+  the check with `result="validation_failed"` and
+  `rule="invalid_timestamp"` (error `data in "ts" is 60.0s in the future,
+  limit 5s`). Without it, as before, a timestamp of any size in the future
+  passes. It applies wherever `freshness` does: streams, unary and
+  client-streaming calls, scenario checks. A value that is not a number of
+  0 or more stops the checker with exit code 2 and names the stream.
+
+### Changed
+- README: `expectedGapMs` alone does not bound the first frame below
+  `firstFrameTimeoutMs`; `expect.changes` asks for one change within a
+  check, not between every two consecutive frames; the alerting section
+  describes the new expressions.
+- Helm chart 0.17.0 with appVersion 2.15.0.
+
+### Upgrading
+- Nothing is renamed or removed: no metric, label, alert or log field,
+  and no port. A config without `maxFutureSeconds` checks as before.
+- Take the new rules file if you copied it (see Fixed). The new clause of
+  `GrpcStreamCleanupFailing` and `GrpcStreamPayloadInvalid` reads
+  `process_start_time_seconds`, which the checker exports by default; it
+  needs the same `job` and `instance` labels on that series as on the
+  stream counters, which a plain scrape gives.
+
 ## [2.14.0] - 2026-12-21
 
 ### Added

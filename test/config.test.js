@@ -119,9 +119,11 @@ test('non-boolean reflection -> rejected', () => {
 });
 
 test('freshness rule is accepted when well-formed', () => {
-  const s = { ...validStream, freshness: { field: 'ts', maxAgeSeconds: 10, unit: 'ms' } };
+  const s = { ...validStream, freshness: { field: 'ts', maxAgeSeconds: 10, unit: 'ms', maxFutureSeconds: 5 } };
   const cfg = loadConfig(tmpConfig({ addr: 'x:1', streams: [s] }), {});
-  assert.deepEqual(cfg.streams[0].freshness, { field: 'ts', maxAgeSeconds: 10, unit: 'ms' });
+  assert.deepEqual(cfg.streams[0].freshness, { field: 'ts', maxAgeSeconds: 10, unit: 'ms', maxFutureSeconds: 5 });
+  const zero = { ...validStream, freshness: { field: 'ts', maxAgeSeconds: 10, maxFutureSeconds: 0 } };
+  assert.equal(loadConfig(tmpConfig({ addr: 'x:1', streams: [zero] }), {}).streams[0].freshness.maxFutureSeconds, 0);
 });
 
 test('malformed freshness rules -> each problem named', () => {
@@ -136,6 +138,14 @@ test('malformed freshness rules -> each problem named', () => {
     () => loadConfig(tmpConfig({ addr: 'x:1', streams: [{ ...validStream, freshness: 10 }] }), {}),
     /"freshness" must be an object/,
   );
+  for (const maxFutureSeconds of [-1, '5', null, true]) {
+    const s = { ...validStream, freshness: { field: 'ts', maxAgeSeconds: 10, maxFutureSeconds } };
+    assert.throws(
+      () => loadConfig(tmpConfig({ addr: 'x:1', streams: [s] }), {}),
+      /freshness\.maxFutureSeconds must be a number of 0 or more/,
+      `maxFutureSeconds ${JSON.stringify(maxFutureSeconds)}`,
+    );
+  }
 });
 
 test('timing and content assertions load when well-formed', () => {

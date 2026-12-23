@@ -107,7 +107,8 @@ function recordTicks(call, callback) {
 }
 
 // Unary: the symbol picks the answer. SILENT never answers, FAIL answers
-// UNAVAILABLE, BROKEN an empty tick, STALE a tick from a minute ago, SLOW a
+// UNAVAILABLE, BROKEN an empty tick, STALE a tick from a minute ago, FUTURE a
+// tick two minutes ahead, SLOW a
 // tick after 400ms; anything else a fresh tick at once. `unaryCalls` counts
 // the calls by symbol and the client ports they came from.
 const unaryCalls = new Map();
@@ -119,7 +120,7 @@ function getPrice(call, callback) {
   if (symbol === 'SILENT') return;
   if (symbol === 'FAIL') return callback({ code: grpc.status.UNAVAILABLE, details: 'feed down' });
   if (symbol === 'BROKEN') return callback(null, { symbol: '' });
-  const ts = symbol === 'STALE' ? Date.now() - 60000 : Date.now();
+  const ts = Date.now() + ({ STALE: -60000, FUTURE: 120000 }[symbol] ?? 0);
   return setTimeout(() => callback(null, { symbol, price: 100, ts }), symbol === 'SLOW' ? 400 : 0);
 }
 
@@ -508,6 +509,12 @@ test('unary: each failure mode gets its result', async () => {
   assert.equal(broken.failedRule, 'missing_field');
   const stale = await checkStream(unaryDef('STALE', { freshness: { field: 'ts', maxAgeSeconds: 10 } }), opts());
   assert.equal(stale.result, 'stale');
+  const ahead = await checkStream(unaryDef('FUTURE', { freshness: { field: 'ts', maxAgeSeconds: 10 } }), opts());
+  assert.equal(ahead.result, 'ok', 'two minutes ahead passes without maxFutureSeconds');
+  const future = await checkStream(unaryDef('FUTURE', { freshness: { field: 'ts', maxAgeSeconds: 10, maxFutureSeconds: 30 } }), opts());
+  assert.equal(future.result, 'validation_failed');
+  assert.equal(future.failedRule, 'invalid_timestamp');
+  assert.match(future.error, /s in the future, limit 30s$/);
   const failed = await checkStream(unaryDef('FAIL'), opts());
   assert.equal(failed.result, 'error');
   assert.equal(failed.code, 'UNAVAILABLE');

@@ -489,6 +489,9 @@ function loadConfig(configPath, env = process.env) {
         if (typeof f.maxAgeSeconds !== 'number' || !(f.maxAgeSeconds > 0)) {
           problems.push(`${tag}: freshness.maxAgeSeconds must be a positive number`);
         }
+        if (f.maxFutureSeconds !== undefined && (typeof f.maxFutureSeconds !== 'number' || !(f.maxFutureSeconds >= 0))) {
+          problems.push(`${tag}: freshness.maxFutureSeconds must be a number of 0 or more`);
+        }
         if (f.unit !== undefined && !UNITS.includes(f.unit)) {
           problems.push(`${tag}: freshness.unit must be one of ${UNITS.join(', ')}`);
         }

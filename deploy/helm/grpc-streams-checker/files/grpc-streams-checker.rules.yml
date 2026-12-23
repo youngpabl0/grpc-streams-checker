@@ -31,9 +31,14 @@ groups:
       # stream's limits, or payloads failed validation), on any of its probes.
       # A stream with perEndpoint has one series per address (label
       # endpoint), so one bad replica fires one alert that names it.
+      # The last value of the past 2 minutes carries the state through a
+      # short gap in the series (a restart of the checker, whose first check
+      # has not ended yet, or a failed scrape), so the alert does not
+      # resolve and wait 2 more minutes; after a stop of the checker it
+      # keeps firing until GrpcStreamsCheckerDead takes over.
       # ------------------------------------------------------------------
       - alert: GrpcStreamDown
-        expr: grpc_stream_up == 0
+        expr: last_over_time(grpc_stream_up[2m]) == 0
         for: 2m
         labels:
           severity: critical
@@ -90,9 +95,17 @@ groups:
 
       # ------------------------------------------------------------------
       # Payloads went bad, usually right after a deploy.
+      # The counters start at 0, but the first check of a new checker often
+      # ends before the first scrape: a counter first seen above 0 has no
+      # change for increase() to see. For a checker started less than 10
+      # minutes ago every count is inside the window, so a count above 0
+      # fires too.
       # ------------------------------------------------------------------
       - alert: GrpcStreamPayloadInvalid
-        expr: increase(grpc_stream_validation_fail_total[10m]) > 0
+        expr: >-
+          increase(grpc_stream_validation_fail_total[10m]) > 0
+          or (grpc_stream_validation_fail_total > 0
+            and on (job, instance) (time() - process_start_time_seconds < 600))
         labels:
           severity: critical
         annotations:
@@ -142,9 +155,15 @@ groups:
       # call failed, so an object made by the trigger may be left on the
       # server. The series exist only for streams with a cleanup; a failed
       # cleanup does not fail the check, so this is the alert that shows it.
+      # A first cleanup that fails before the first scrape of a new checker
+      # leaves a counter first seen at 1, with no change for increase(): for
+      # a checker started less than 10 minutes ago a count above 0 fires.
       # ------------------------------------------------------------------
       - alert: GrpcStreamCleanupFailing
-        expr: increase(grpc_stream_cleanup_total{result="error"}[10m]) > 0
+        expr: >-
+          increase(grpc_stream_cleanup_total{result="error"}[10m]) > 0
+          or (grpc_stream_cleanup_total{result="error"} > 0
+            and on (job, instance) (time() - process_start_time_seconds < 600))
         labels:
           severity: warning
         annotations:
@@ -292,9 +311,11 @@ groups:
       # (renamed, dropped from config, or scrape broken). With perEndpoint
       # an address that left DNS (a replica scaled down or replaced) is no
       # stream gone: it fires only when no series of the stream is left.
+      # A series counts as there while it had a sample in the past 2
+      # minutes, so a restart of the checker does not fire it.
       # ------------------------------------------------------------------
       - alert: GrpcStreamSeriesAbsent
-        expr: (grpc_stream_up offset 10m) unless on (stream, method, addr, dc) grpc_stream_up
+        expr: (grpc_stream_up offset 10m) unless on (stream, method, addr, dc) last_over_time(grpc_stream_up[2m])
         labels:
           severity: info
         annotations:
@@ -375,7 +396,12 @@ groups:
       # Page: the budget burns 14.4 times too fast over 1h (2% of a 30-day
       # budget) or 6 times over 6h (5%), and the short window confirms that
       # it is still burning. A stream that is down now pages through
-      # GrpcStreamDown, so this alert stays quiet while grpc_stream_up == 0.
+      # GrpcStreamDown, so this alert stays quiet while the last value of
+      # grpc_stream_up is 0. The last value is taken over 30 minutes, the
+      # longest short window: while a restarted checker has not ended its
+      # first check, and after a stop of the checker (the windows still hold
+      # the failed checks), the series has no current sample, and the last
+      # one seen still says that the stream is down.
       - alert: GrpcStreamErrorBudgetBurnFast
         expr: >-
           (
@@ -389,7 +415,7 @@ groups:
               and stream:grpc_stream_check_failures:ratio_rate30m > 6 * scalar(grpc_stream:slo_error_budget:ratio)
             )
           )
-          unless on (stream, method, addr, dc, endpoint) grpc_stream_up == 0
+          unless on (stream, method, addr, dc, endpoint) last_over_time(grpc_stream_up[30m]) == 0
         labels:
           severity: critical
         annotations:

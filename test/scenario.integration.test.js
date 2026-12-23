@@ -189,6 +189,22 @@ test('time placeholders reach the server as the time of each call: the value mov
   assert.equal(alerts.size, 0);
 });
 
+test('freshness on the frame of the scenario: a time ahead passes without maxFutureSeconds and fails beyond it', async () => {
+  const s = (maxFutureSeconds) => scenario('OK', {
+    trigger: { method: 'CreateAlert', request: { symbol: 'OK', above: 100, note: 'check ${CHECK_ID}', expires_at: '${NOW_SECONDS+180}' } },
+    freshness: { field: 'alert.expires_at', maxAgeSeconds: 10, ...(maxFutureSeconds === undefined ? {} : { maxFutureSeconds }) },
+  });
+  const unbounded = await checkStream(s(), opts());
+  assert.equal(unbounded.result, 'ok', unbounded.error);
+  assert.ok(unbounded.dataAgeSeconds < -170, `dataAgeSeconds=${unbounded.dataAgeSeconds}`);
+  const bounded = await checkStream(s(60), opts());
+  assert.equal(bounded.result, 'validation_failed');
+  assert.equal(bounded.failedRule, 'invalid_timestamp');
+  assert.match(bounded.error, /^data in "alert\.expires_at" is 1\d\d\.\ds in the future, limit 60s$/);
+  assert.deepEqual(bounded.cleanups.map((c) => c.result), ['ok'], 'the cleanup still runs');
+  assert.equal(alerts.size, 0);
+});
+
 test('splitExpect: the match entries with CHECK_ID or a trigger field recognise the frame, the rest is checked on it', () => {
   const { identity, rest } = splitExpect({
     fields: ['ts'], match: { type: 'created', 'alert.id': '${trigger.id}', 'alert.note': 'n ${CHECK_ID}', env: '${HOME}' },

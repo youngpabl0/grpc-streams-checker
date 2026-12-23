@@ -164,3 +164,60 @@ tests:
                 or the last 3 days, 3 or 1 times the error budget, and the last
                 hours confirm it. The failures are too few or too spread out to
                 page, but the 30-day budget runs out if this goes on.
+
+  # A restart of the checker during an outage of a stream of team
+  # "pricing", scraped every 10s: 30 seconds without grpc_stream_up around
+  # the evaluation at 20m. The fast burn alert, whose ratios carry team,
+  # stays quiet; GrpcStreamDown keeps firing with team.
+  - interval: 10s
+    input_series:
+      - series: 'grpc_stream_up{stream="restarted", method="PriceStream", addr="x:1", dc="dev", team="pricing"}'
+        values: '0x118 stale stale stale 0x118'
+      - series: 'grpc_stream_check_total{stream="restarted", method="PriceStream", addr="x:1", dc="dev", team="pricing", result="ok"}'
+        values: '0x118 stale 0x119'
+      - series: 'grpc_stream_check_total{stream="restarted", method="PriceStream", addr="x:1", dc="dev", team="pricing", result="timeout"}'
+        values: '0+1x118 stale 0 1+1x118'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: GrpcStreamDown
+        exp_alerts:
+          - exp_labels: { alertname: GrpcStreamDown, severity: critical, stream: restarted, method: PriceStream, addr: x:1, dc: dev, team: pricing }
+            exp_annotations:
+              summary: 'gRPC stream restarted is not serving valid data'
+              description: >-
+                Stream restarted on x:1 (dev) failed its last checks for 2
+                minutes: no frames, fewer frames than required, a first frame or a
+                gap over the stream's limits, or payload validation failures.
+                Check grpc_stream_check_total{stream="restarted"} by result for the
+                exact failure mode. With probesPerRun above 1 a check fails when
+                any of its probes fails;
+                grpc_stream_probe_success_ratio{stream="restarted"} between 0 and 1
+                means some replicas behind the balancer answer and some do not.
+
+  # The same stream after the outage answers again and fails every third
+  # check: the fast burn alert pages with team.
+  - interval: 30s
+    input_series:
+      - series: 'grpc_stream_up{stream="relapse", method="PriceStream", addr="x:1", dc="dev", team="pricing"}'
+        values: '0x39 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0 1 1 0'
+      - series: 'grpc_stream_check_total{stream="relapse", method="PriceStream", addr="x:1", dc="dev", team="pricing", result="ok"}'
+        values: '0x39 1 2 2 3 4 4 5 6 6 7 8 8 9 10 10 11 12 12 13 14 14 15 16 16 17 18 18 19 20 20 21 22 22 23 24 24 25 26 26'
+      - series: 'grpc_stream_check_total{stream="relapse", method="PriceStream", addr="x:1", dc="dev", team="pricing", result="timeout"}'
+        values: '1+1x39 40 40 41 41 41 42 42 42 43 43 43 44 44 44 45 45 45 46 46 46 47 47 47 48 48 48 49 49 49 50 50 50 51 51 51 52 52 52 53'
+    alert_rule_test:
+      - eval_time: 31m
+        alertname: GrpcStreamErrorBudgetBurnFast
+        exp_alerts:
+          - exp_labels: { alertname: GrpcStreamErrorBudgetBurnFast, severity: critical, stream: relapse, method: PriceStream, addr: x:1, dc: dev, team: pricing }
+            exp_annotations:
+              summary: 'gRPC stream relapse is burning its error budget fast (74.35% of checks failed)'
+              description: >-
+                74.35% of the checks of relapse on x:1 (dev) failed over the last
+                hour or the last 6 hours, 14.4 or 6 times the error budget, and
+                the failures go on. At this pace the 30-day budget is gone in
+                about 2 or 5 days. The stream passes some checks and fails
+                others: look at grpc_stream_check_total{stream="relapse"} by
+                result.
